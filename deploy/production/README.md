@@ -23,6 +23,7 @@ It is the production counterpart of `coordinator/test-deployment` (which layers 
 | `scripts/generate-keys.sh` | The coordinator service's key pair and its public key in the key servers |
 | `scripts/publish-issuer-key.sh` | Publishes a public key of the hospital's token issuer |
 | `scripts/preflight.sh` | Checks, changes nothing, what must be true before starting |
+| `scripts/make-test-link.py` | Makes a test link (patient, staff or coordinator) signed with an issuer key, and `check` says whether the key matches the one the deployment publishes |
 | `coordinator/rooms.example.json` | The centers, stations, pathways, questionnaires and videos: copy it to `coordinator/rooms.json` and edit it |
 | `coturn/turnserver.conf.template` | coturn, with the old server's settings |
 | `front/` | The front web server's image: nginx that ends TLS and shows the maintenance page (`maintenance/index.html`) while the web server restarts |

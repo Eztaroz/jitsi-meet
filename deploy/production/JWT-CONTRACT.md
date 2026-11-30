@@ -84,6 +84,8 @@ const token = jwt.sign({
 console.log(token);
 ```
 
+Or let `scripts/make-test-link.py --key issuer-private.pem patient test-hn-1` sign it (Python, no packages needed: it falls back to `openssl`); `staff <lounge>` and `coordinator` make the other links, and `check` first says whether the key is the pair of the published one.
+
 Open `https://<host>/test-hn-1?jwt=<token>`. With a staff token (`room: '*'`, `hospital_role: 'staff'`) in a second browser, both reach the same room. Prosody logs the refusal reason of a token it rejects; the coordinator service answers `401`/`403` with an `error` such as `unknown_key`, `wrong_issuer`, `wrong_audience`, `expired`, `bad_signature` or `no_identity`.
 
 ## During the move from the old server

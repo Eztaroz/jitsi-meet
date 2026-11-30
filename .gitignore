@@ -130,3 +130,7 @@ tests/.env
 test-results
 
 .devcontainer/devcontainer-lock.json
+production.pem
+.kilo/*
+.serena/*
+docs/qa/
