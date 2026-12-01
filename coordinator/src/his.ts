@@ -143,6 +143,66 @@ export function hisToken(config: Pick<IHisConfig, 'issuer' | 'secret'>, now = ne
     return `${input}.${createHmac('sha256', config.secret).update(input).digest('base64url')}`;
 }
 
+/**
+ * Asks one of the HIS's scripts: posts a JSON body with a token signed for this request, and gives the appointment rows
+ * it answers with.
+ *
+ * @param {IHisConfig} config - Where the script is.
+ * @param {Function} fetchFn - The fetch to use.
+ * @param {string} script - What the errors call the script.
+ * @param {Object} request - The body.
+ * @returns {Promise<Object>} The answer's `data`, and its rows.
+ * @throws {HisError} When the script cannot be asked or does not answer with appointments. The message never holds
+ * anything of the request or of the answer's rows.
+ */
+async function askScript(config: IHisConfig, fetchFn: typeof fetch, script: string, request: object)
+    : Promise<{ data: Record<string, unknown>; rows: Record<string, unknown>[]; }> {
+    let response: Response;
+    const token = hisToken(config);
+
+    try {
+        // What is asked about goes in the body, so that no access log on the way keeps it. A redirect is refused: it
+        // would carry the token to wherever it points. The token goes twice, because some PHP setups (CGI, FastCGI) do
+        // not pass Authorization to the script.
+        response = await fetchFn(config.url, {
+            body: JSON.stringify(request),
+            headers: {
+                accept: 'application/json',
+                authorization: `Bearer ${token}`,
+                'content-type': 'application/json',
+                'x-coordinator-token': token
+            },
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(config.timeoutMs)
+        });
+    } catch {
+        throw new HisError(`could not reach the ${script}`);
+    }
+    if (!response.ok) {
+        throw new HisError(`the ${script} answered ${response.status}`);
+    }
+
+    // The host's scripts answer `{statusCode, data}`, and may say 500 in the body with an HTTP 200, as its mysql.php
+    // does when it cannot connect.
+    const body: unknown = await response.json().catch(() => undefined);
+    const answer = typeof body === 'object' && body !== null ? body as { data?: unknown; statusCode?: unknown; } : {};
+
+    if (answer.statusCode !== 200) {
+        throw new HisError(`the ${script} answered statusCode ${
+            typeof answer.statusCode === 'number' ? answer.statusCode : 'none'}`);
+    }
+
+    const data = typeof answer.data === 'object' && answer.data !== null ? answer.data as Record<string, unknown> : {};
+    const rows = data.appointments;
+
+    if (!isRows(rows)) {
+        throw new HisError(`the ${script} did not answer with appointments`);
+    }
+
+    return { data, rows };
+}
+
 /** Asks the appointments script on the host that may read the HIS (ADR 0023). */
 export class HisAppointments implements IAppointmentSource {
     private readonly _config: IHisConfig;
@@ -170,48 +230,8 @@ export class HisAppointments implements IAppointmentSource {
      * the HN.
      */
     async appointments(hn: string, date: string): Promise<IAppointment[]> {
-        let response: Response;
-        const token = hisToken(this._config);
-
-        try {
-            // The HN goes in the body, so that no access log on the way keeps it. A redirect is refused: it would
-            // carry the token to wherever it points. The token goes twice, because some PHP setups (CGI, FastCGI) do
-            // not pass Authorization to the script.
-            response = await this._fetch(this._config.url, {
-                body: JSON.stringify({ hn }),
-                headers: {
-                    accept: 'application/json',
-                    authorization: `Bearer ${token}`,
-                    'content-type': 'application/json',
-                    'x-coordinator-token': token
-                },
-                method: 'POST',
-                redirect: 'error',
-                signal: AbortSignal.timeout(this._config.timeoutMs)
-            });
-        } catch {
-            throw new HisError('could not reach the appointments script');
-        }
-        if (!response.ok) {
-            throw new HisError(`the appointments script answered ${response.status}`);
-        }
-
-        // The host's scripts answer `{statusCode, data}`, and may say 500 in the body with an HTTP 200, as its
-        // mysql.php does when it cannot connect.
-        const body: unknown = await response.json().catch(() => undefined);
-        const answer = typeof body === 'object' && body !== null ? body as { data?: unknown; statusCode?: unknown; } : {};
-
-        if (answer.statusCode !== 200) {
-            throw new HisError(`the appointments script answered statusCode ${
-                typeof answer.statusCode === 'number' ? answer.statusCode : 'none'}`);
-        }
-
-        const rows = typeof answer.data === 'object' && answer.data !== null
-            ? (answer.data as Record<string, unknown>).appointments : undefined;
-
-        if (!isRows(rows)) {
-            throw new HisError('the appointments script did not answer with appointments');
-        }
+        // The HN goes in the body, as everything asked about does.
+        const { rows } = await askScript(this._config, this._fetch, 'appointments script', { hn });
 
         return appointmentsFrom(rows).filter(a => a.date === date);
     }
