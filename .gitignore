@@ -134,3 +134,5 @@ production.pem
 .kilo/*
 .serena/*
 docs/qa/
+# The production stack's whole environment, secrets included (deploy/production/README.md).
+deploy/production/.env.production
