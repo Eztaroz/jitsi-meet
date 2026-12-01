@@ -6,7 +6,7 @@ import type { Server } from 'node:http';
 import { createApi } from './api.ts';
 import { loadConfig } from './config.ts';
 import { CoordinatorService } from './coordinatorService.ts';
-import { HisAppointments } from './his.ts';
+import { HisAppointments, HisDayAppointments } from './his.ts';
 import { log } from './log.ts';
 import { openStore } from './openStore.ts';
 import { Prosody } from './prosody.ts';
@@ -72,6 +72,7 @@ try {
     service = new CoordinatorService({
         appointments: config.his && new HisAppointments(config.his),
         auditKey: config.auditKey,
+        dayAppointments: config.hisTelemed && new HisDayAppointments(config.hisTelemed),
         layout: config.layout,
         lostRecorderBots: registry && (claimed => registry.lostRecorderBots(claimed)),
         prosody: new Prosody({ ...config.signingKey, url: config.prosodyUrl }),
@@ -108,6 +109,10 @@ if (registry) {
 // Notes how long patients have waited in no queue, and, with the HIS, starts the encounters of their appointments.
 // Only the active instance does: a standby has no service, so it never reads the HIS (ADR 0019).
 service.startWaitingWatch();
+// With the script for them, keeps a copy of the day's telemed appointments (ADR 0026), for the active instance too.
+if (config.hisTelemed) {
+    service.startTelemedReads(config.hisTelemed.everyMs);
+}
 const issuer = config.screen && {
     acceptedAudiences: config.screen.acceptedAudiences,
     acceptedIssuers: config.screen.acceptedIssuers,

@@ -120,6 +120,27 @@ export const MIGRATIONS: IMigration[] = [
                 signed_in_at VARCHAR(30) NULL
             ) ${TABLE}`
         ]
+    },
+    {
+        id: 6,
+        name: 'the telemed appointments of the day, and how the HIS was last read for them (ADR 0026)',
+        statements: [
+            `CREATE TABLE telemed_appointments (
+                id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                day VARCHAR(10) NOT NULL,
+                hn VARCHAR(255) NOT NULL,
+                name VARCHAR(255) NOT NULL,
+                time VARCHAR(5) NULL,
+                clinic_code VARCHAR(255) NOT NULL,
+                doctor_code BIGINT NOT NULL,
+                KEY telemed_appointments_day (day)
+            ) ${TABLE}`,
+            `CREATE TABLE telemed_reads (
+                day VARCHAR(10) NOT NULL PRIMARY KEY,
+                read_at VARCHAR(30) NULL,
+                failed TINYINT NOT NULL
+            ) ${TABLE}`
+        ]
     }
 ];
 
