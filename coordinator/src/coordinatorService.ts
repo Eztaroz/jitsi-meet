@@ -15,13 +15,7 @@ import {
     unrecordedEntry,
     videoEntry
 } from './audit.ts';
-import {
-    HisError,
-    type IAppointment,
-    type IAppointmentSource,
-    type IDayAppointmentSource,
-    appointmentKey
-} from './his.ts';
+import { type IAppointment, type IAppointmentSource, type IDayAppointmentSource, appointmentKey } from './his.ts';
 import { signToken } from './jwt.ts';
 import { log } from './log.ts';
 import { localDate, nextMidnight } from './midnight.ts';
@@ -69,10 +63,10 @@ import {
     step
 } from './rules.ts';
 import { type StoreChange, diffState } from './stateChanges.ts';
-import { type IConsultation, type IMoveRecord, type IStore, type ITelemedDay, newMoveRecord } from './store.ts';
+import { type IConsultation, type IMoveRecord, type IStore, newMoveRecord } from './store.ts';
 import { type ISurvey, type ISurveyAnswers, placeSurvey, surveysCsv } from './surveys.ts';
 import { type ITeam, describeTeams, stationsAt } from './teams.ts';
-import { type ITelemedState, telemedStates } from './telemed.ts';
+import { type ITelemedToday, TelemedReader } from './telemedReader.ts';
 import { DESTINATION_TOKEN_MS, destinationClaims } from './tokens.ts';
 import { type IVideoPlayer, VideoPlayerUnavailableError } from './videoPlayer.ts';
 import { HEARTBEAT_MS } from './workerRegistry.ts';
@@ -304,20 +298,7 @@ export class CoordinatorService {
     private readonly _appointmentChecks = new Map<string, { at: number; outcome?: AppointmentOutcome; }>();
     private _waitingWatch?: NodeJS.Timeout;
     private _checkingWaiting = false;
-    private _telemedWatch?: NodeJS.Timeout;
-
-    /** How often the day's telemed appointments are read, once reading has started: the screen says it. */
-    private _telemedEveryMs?: number;
-    private _readingTelemed = false;
-
-    /**
-     * The day whose last read of telemed appointments failed, if it did. The database is told of a read the HIS failed,
-     * but it may be what failed, so this remembers it too.
-     */
-    private _telemedFailedDay?: string;
-
-    /** The stored copy of a day's telemed appointments, kept in memory until the next read or sweep changes it. */
-    private _telemedCopy?: ITelemedDay & { day: string; };
+    private readonly _telemed: TelemedReader;
 
     /**
      * When this process first saw each patient who waits in their own room without an encounter, by room. Nothing
@@ -349,6 +330,12 @@ export class CoordinatorService {
      */
     constructor(opts: CoordinatorService['_opts']) {
         this._opts = opts;
+        this._telemed = new TelemedReader({
+            clinics: this._clinics(),
+            source: opts.dayAppointments,
+            store: opts.store,
+            timeZone: opts.timeZone
+        });
         this._state = opts.store.load();
 
         // A stage that still holds open encounters cannot be taken out of the configuration (ADR 0013).
@@ -863,107 +850,42 @@ export class CoordinatorService {
     }
 
     /**
-     * Reads the day's telemed appointments from the HIS at once and then every so often, keeping the copy that the
-     * coordinator's screen shows (ADR 0026). Without the HIS's script for them, or with no clinic that has
-     * `hisCodes`, nothing is read. Only the active instance has a service, so a standby never reads them.
+     * Starts reading the day's telemed appointments from the HIS (ADR 0026), as `TelemedReader.start` does. Only the
+     * active instance has a service, so a standby never reads them.
      *
      * @param {number} everyMs - How often.
      * @returns {void}
      */
     startTelemedReads(everyMs: number): void {
-        if (!this._opts.dayAppointments || !this._hisCodes().length) {
-            return;
-        }
-
-        const read = () => {
-            this.readTelemedAppointments().catch(error =>
-                log.error('could not keep the telemed appointments', { error: (error as Error).name }));
-        };
-
-        this._telemedEveryMs = everyMs;
-        read();
-        this._telemedWatch = setInterval(read, everyMs);
-        this._telemedWatch.unref();
+        this._telemed.start(everyMs);
     }
 
     /**
-     * Reads today's appointments at every clinic's `hisCodes`, which are the telemed ones, and replaces the copy of
-     * today with them. When the HIS cannot be read, the copy stays and the failure is kept with it.
+     * Reads today's telemed appointments from the HIS once, as `TelemedReader.read` does.
      *
      * @returns {Promise<void>}
      */
-    async readTelemedAppointments(): Promise<void> {
-        const source = this._opts.dayAppointments;
-        const codes = this._hisCodes();
-
-        if (!source || !codes.length || this._readingTelemed) {
-            return;
-        }
-        this._readingTelemed = true;
-        try {
-            const day = localDate(new Date(), this._opts.timeZone);
-
-            // An answer that comes after midnight is of a day that is gone: its names are not kept again.
-            const stillToday = () => localDate(new Date(), this._opts.timeZone) === day;
-            let appointments;
-
-            try {
-                appointments = await source.dayAppointments(codes, day);
-            } catch (error) {
-                // A HisError's message never holds anything of a patient; another error's might.
-                log.warn('could not read the telemed appointments from the HIS',
-                    { error: (error as Error).name, reason: error instanceof HisError ? error.message : undefined });
-                this._telemedFailedDay = day;
-                if (stillToday()) {
-                    this._opts.store.noteTelemedReadFailed(day);
-                }
-
-                return;
-            }
-            if (stillToday()) {
-                // What is read but cannot be kept never reaches the screen: that read failed too.
-                this._telemedFailedDay = day;
-                this._opts.store.replaceTelemedDay(day, appointments, new Date());
-                this._telemedFailedDay = undefined;
-            }
-        } finally {
-            this._telemedCopy = undefined;
-            this._readingTelemed = false;
-        }
+    readTelemedAppointments(): Promise<void> {
+        return this._telemed.read();
     }
 
     /**
-     * Today's telemed appointments, each with where it stands, from the stored copy: the screen asks every few seconds,
-     * so the database is asked only after the copy has changed. Nothing without the HIS's script for them, or with no
-     * clinic that has `hisCodes`.
+     * Today's telemed appointments, each with where it stands, as `TelemedReader.today` gives them.
      *
      * @param {IRoom[]} rooms - The rooms now, from `rooms()`.
-     * @returns {Object|undefined} The appointments, when the day was last read and whether the last read failed.
+     * @returns {Object|undefined} Nothing when they are not read.
      */
-    telemedToday(rooms: IRoom[]): (Omit<ITelemedDay, 'appointments'> & { appointments: ITelemedState[]; }) | undefined {
-        if (!this._opts.dayAppointments || !this._hisCodes().length) {
-            return undefined;
-        }
+    telemedToday(rooms: IRoom[]): ITelemedToday | undefined {
+        return this._telemed.today(this._state.encounters, rooms);
+    }
 
-        const day = localDate(new Date(), this._opts.timeZone);
-
-        if (this._telemedCopy?.day !== day) {
-            this._telemedCopy = { ...this._opts.store.telemedDay(day), day };
-        }
-
-        const { appointments, failed, readAt } = this._telemedCopy;
-
-        return {
-            appointments: telemedStates(appointments, {
-                clinics: this._clinics(),
-                encounters: this._state.encounters,
-                now: new Date(),
-                rooms,
-                timeZone: this._opts.timeZone
-            }),
-            failed: failed || this._telemedFailedDay === day,
-            readAt
-        };
+    /**
+     * How often the day's telemed appointments are read from the HIS.
+     *
+     * @returns {number|undefined} In minutes; none before reading has started.
+     */
+    telemedEveryMinutes(): number | undefined {
+        return this._telemed.everyMinutes();
     }
 
     /**
@@ -973,41 +895,6 @@ export class CoordinatorService {
      */
     private _clinics(): IClinic[] {
         return this._opts.layout.centers.flatMap(c => c.clinics ?? []);
-    }
-
-    /**
-     * How often the day's telemed appointments are read from the HIS.
-     *
-     * @returns {number|undefined} In minutes; none before reading has started.
-     */
-    telemedEveryMinutes(): number | undefined {
-        return this._telemedEveryMs === undefined ? undefined : this._telemedEveryMs / 60_000;
-    }
-
-    /**
-     * Every clinic's HIS clinic codes: an appointment at one of them is a telemed appointment.
-     *
-     * @returns {string[]}
-     */
-    private _hisCodes(): string[] {
-        return this._clinics().flatMap(c => c.hisCodes ?? []);
-    }
-
-    /**
-     * Deletes the telemed appointments of every day before today, so that no patient's name is kept longer than a day
-     * (ADR 0026). It runs whether or not they are still read.
-     *
-     * @returns {void}
-     */
-    private _deleteEarlierTelemedDays(): void {
-        // An earlier day's names must not stay in memory either.
-        this._telemedCopy = undefined;
-        try {
-            this._opts.store.deleteTelemedDaysBefore(localDate(new Date(), this._opts.timeZone));
-        } catch (error) {
-            // The next sweep tries again.
-            log.error('could not delete the telemed appointments of earlier days', { error: (error as Error).name });
-        }
     }
 
     /**
@@ -2052,7 +1939,7 @@ export class CoordinatorService {
             const delay = nextMidnight(new Date(), this._opts.timeZone).getTime() - Date.now();
 
             this._midnight = setTimeout(() => {
-                this._deleteEarlierTelemedDays();
+                this._telemed.deleteEarlierDays();
                 this._serial(async () => this._commit(step(this._state, { at: new Date(), type: 'close_day' }).state))
                     .catch(error => log.error('could not close the day', { error: (error as Error).name }))
                     .finally(arm);
@@ -2370,7 +2257,7 @@ export class CoordinatorService {
         clearInterval(this._retention);
         clearInterval(this._takeover);
         clearInterval(this._waitingWatch);
-        clearInterval(this._telemedWatch);
+        this._telemed.stop();
         clearInterval(this._nhsoWatch);
         clearTimeout(this._midnight);
         for (const timer of this._timers.values()) {
@@ -2559,7 +2446,7 @@ export class CoordinatorService {
         // Earlier days' telemed appointments go at midnight; this is for a midnight the service was not running, or
         // could not write.
         const sweepAll = () => {
-            this._deleteEarlierTelemedDays();
+            this._telemed.deleteEarlierDays();
             sweep();
         };
 
