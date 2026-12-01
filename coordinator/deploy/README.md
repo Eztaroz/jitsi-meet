@@ -21,7 +21,7 @@ It is for the hospital's internal network only, and is reached through the web s
 | `COORDINATOR_TOKEN_SUBJECT` (required) | The `sub` claim of the tokens the service issues for a move, as your participants' tokens have it (the XMPP domain). |
 | `COORDINATOR_TOKEN_ISSUER`, `COORDINATOR_TOKEN_AUDIENCE` | The `iss` and `aud` of those tokens. Defaults `coordinator` and `jitsi`. Prosody must accept them (below). |
 | `COORDINATOR_ROOMS_FILE` | A JSON file naming the center, its stations, each station's lounge and the pathways: `{"centers": [{"id": "center-1", "stations": [{"id": "intake", "stage": "intake", "lounge": "lounge-intake"}], "clinics": [{"id": "gyn", "name": "...", "pathway": "short"}], "pathway": "short", "pathways": [{"id": "short", "stages": [{"id": "waiting", "name": "..."}, {"id": "examination", "name": "..."}, {"id": "done", "name": "..."}]}]}]}`. There is one center for now. A station is a team of staff for one stage, any stage of the center's pathways but `waiting` and `done`, and its lounge is the room where its free staff wait (ADR 0011). A station that serves several stages names them with `"stages": ["intake", "aftercare"]` instead of `"stage"`: "next patient" in its lounge takes the patient who has waited longest in their current stage across all of them, so one nurse, or two, can share one station for the stages before and after the doctor (ADR 0018). `examination` is served alone, because its queue is per doctor. Two stations may serve the same stage. Station ids and lounges are unique. A room that is no lounge is a patient's own. The service refuses to start with a file in the old format of station rooms, with top-level `stations` and `lounges`. See "Pathways" below for `pathways`, `pathway` and `clinics`, which are all optional. There is no editing in the service itself: change the file and restart. |
-| `COORDINATOR_HIS_HOST`, `COORDINATOR_HIS_PORT` (default 3306), `COORDINATOR_HIS_DATABASE`, `COORDINATOR_HIS_USER`, `COORDINATOR_HIS_PASSWORD` | Read each waiting patient's appointments today from the HIS, and start their encounter (ADR 0019; see "Encounters from appointments" below). Setting the host turns it on, and then the other three are required. The database is the one that holds `Appoint` (`Mydata`). Unset, encounters start only from a coordinator or the hospital's system. |
+| `COORDINATOR_HIS_URL`, `COORDINATOR_HIS_SECRET`, `COORDINATOR_HIS_TIMEOUT_SECONDS` (default 10) | Read each waiting patient's appointments today from the HIS, and start their encounter (ADR 0019; see "Encounters from appointments" below). The service never connects to the HIS's database: the URL is the appointments script, `coordinator/his-script/appointments.php`, placed on a host that may (ADR 0023), and the secret is the script's `$SHARED_SECRET`, 32 characters at least. Setting the URL turns it on, and then the secret is required. Unset, encounters start only from a coordinator or the hospital's system. `COORDINATOR_HIS_HOST`, the old direct connection, is refused. |
 | `COORDINATOR_TIME_ZONE` | An IANA time zone, such as `Asia/Bangkok`. Default `UTC`. At every midnight in it, the encounters still open are closed as unfinished; the survey report gives its times in it. |
 | `COORDINATOR_AUDIT_KEY` | The key of the references to patients' rooms in the audit log. Defaults to the API secret. Whoever has it can tell which entries are of one room; keep it away from the people who read the log. |
 | `COORDINATOR_RETENTION_DAYS` | How long encounters, satisfaction surveys and audit entries are kept: `90` by default, as for evidence recordings. Older ones are deleted. |
@@ -89,23 +89,46 @@ The stages an encounter goes through come from the configuration, not the code (
 
 ## Encounters from appointments
 
-With `COORDINATOR_HIS_HOST` set, the service looks every five seconds for patients waiting in their own room without an open encounter, and asks the HIS for each one's appointments today, in `COORDINATOR_TIME_ZONE` (ADR 0019). It reads only `DATE_AP`, `TIME_AP`, `CODE_AP` and `C_DOCT` from `Appoint`, by `HN` and `DATE_AP`. It never reads the patient's name and never writes. The appointment that comes first by `TIME_AP` and has not had its encounter gets one, started in `waiting` as `POST /encounters` would start it:
+With `COORDINATOR_HIS_URL` set, the service looks every five seconds for patients waiting in their own room without an open encounter, and asks the HIS for each one's appointments today, in `COORDINATOR_TIME_ZONE` (ADR 0019), through the appointments script (ADR 0023, below). The script reads only `DATE_AP`, `TIME_AP`, `CODE_AP` and `C_DOCT` from `Appoint`, by `HN` and today's `DATE_AP`. It never reads the patient's name and never writes. The appointment that comes first by `TIME_AP` and has not had its encounter gets one, started in `waiting` as `POST /encounters` would start it:
 
 - The encounter keeps the appointment's `TIME_AP`, as `HH:MM` (of a range, its start; nothing when the text is not a time), and the coordinator's screen tells from it how late the patient is: on the card from 30 minutes past, until they have passed examination (not again if they are sent back). The HIS is not asked again.
 - `visitNumber` is the appointment's key, `DATE_AP/CODE_AP/C_DOCT`, such as `2026-11-25/GYN/205`. With the HN it is the row's primary key. The HIS has no VN.
 - `clinic` is the clinic whose `hisCodes` have `CODE_AP`. Without one, the encounter has no clinic and follows the center's pathway.
 - A patient with two appointments today gets the second encounter once the first is done and they wait in the room again.
 
-A waiting patient is asked about again a minute later at the soonest; one who leaves and comes back is asked about at once. A room the HIS gave no encounter for carries `appointment` in `GET /rooms`: `none` (no appointment today), `all_seen` (every appointment of today has had its encounter) or `unreadable` (the HIS could not be asked). If the recorder bot cannot take the room, nothing is started and the room carries no `appointment`; it is tried again a minute later.
+A waiting patient is asked about again a minute later at the soonest; one who leaves and comes back is asked about at once. A room the HIS gave no encounter for carries `appointment` in `GET /rooms`: `none` (no appointment today), `all_seen` (every appointment of today has had its encounter) or `unreadable` (the script could not be asked, refused, or answered something else). If the recorder bot cannot take the room, nothing is started and the room carries no `appointment`; it is tried again a minute later.
 
-**The database team makes the user.** It needs `SELECT` on `Appoint` and nothing else:
+### The appointments script (ADR 0023)
 
-```sql
-CREATE USER 'telemed_ro'@'<the coordinator VM>' IDENTIFIED BY '...';
-GRANT SELECT ON Mydata.Appoint TO 'telemed_ro'@'<the coordinator VM>';
+Hospital policy does not let this service connect to the HIS's database. It asks a single PHP file instead, `coordinator/his-script/appointments.php`, which goes on a host the hospital allows to read the HIS. The script runs on PHP 5.3 and later, with the `mysqli` extension.
+
+1. **The database team makes the script's user**, on the host the script runs on. It needs `SELECT` on `Appoint` and nothing else:
+
+   ```sql
+   CREATE USER 'telemed_ro'@'<the script's host>' IDENTIFIED BY '...';
+   GRANT SELECT ON Mydata.Appoint TO 'telemed_ro'@'<the script's host>';
+   ```
+
+2. **Fill the settings at the top of a copy of the script**: the HIS's host, port, database, user and password; `$SHARED_SECRET`, the deployment's `COORDINATOR_HIS_SECRET` (`scripts/generate-secrets.sh` makes one; otherwise `openssl rand -hex 32`); and `$ALLOWED_IPS`, the coordinator host's address as the script's host sees it. Fill them on that host only and never commit the filled copy, because it holds the password and the secret. Serve it over HTTPS if the host can.
+3. **Set `COORDINATOR_HIS_URL`** to the script's address, such as `https://<host>/telemed/appointments.php`, and `COORDINATOR_HIS_SECRET`, then redeploy the coordinator.
+
+The service asks the script like this:
+
+```
+POST <COORDINATOR_HIS_URL>
+X-Coordinator-Secret: <secret>
+Content-Type: application/x-www-form-urlencoded
+
+hn=<HN>
 ```
 
-Each connection also sets `SET SESSION TRANSACTION READ ONLY`.
+The script answers `200` and `{"appointments": [{"date_ap": "2026-11-25", "time_ap": "09:30", "code_ap": "GYN", "c_doct": 205}]}`, which holds the HN's rows of today in the script's `$TIME_ZONE`. The service sorts them by the time it reads from `TIME_AP`, because the HIS keeps that as text and `13:00` sorts before `9:30` there. No other day can be asked for. The HN travels in the body, so the web server's access log does not keep it. The service follows no redirect, because a redirect would carry the secret elsewhere. It also keeps only the rows of its own today, so for the moments around midnight when the two days differ it finds none, and asks again a minute later. When the script cannot be asked, or it answers anything else, the room shows `unreadable`. The script's refusals are `405` (not a POST), `403` (an address not in `$ALLOWED_IPS`), `401` (a wrong secret), `400` (no HN, or not one), `503` (the HIS could not be read) and `500` (its settings are not filled). It logs only error numbers, never the HN.
+
+To check the script from the coordinator's host:
+
+```sh
+curl -sS -X POST -H "X-Coordinator-Secret: $COORDINATOR_HIS_SECRET" --data-urlencode 'hn=<a test HN>' "$COORDINATOR_HIS_URL"
+```
 
 ## Waiting videos
 

@@ -237,17 +237,23 @@ describe('the settings', () => {
         assert.throws(() => loadConfig(env({ ...mariadb, COORDINATOR_MARIADB_DATABASE: undefined })), /COORDINATOR_MARIADB_DATABASE must be set/u);
     });
 
-    it('read no HIS unless its host is set, and refuse a half-set one (ADR 0019)', () => {
-        const his = {
-            COORDINATOR_HIS_DATABASE: 'Mydata', COORDINATOR_HIS_HOST: 'his.internal',
-            COORDINATOR_HIS_PASSWORD: 'pw', COORDINATOR_HIS_USER: 'telemed_ro'
-        };
+    it('ask no appointments script unless its URL is set, and refuse a half-set one (ADR 0023)', () => {
+        const url = 'https://his-bridge.internal/telemed/appointments.php';
+        const his = { COORDINATOR_HIS_SECRET: 's'.repeat(32), COORDINATOR_HIS_URL: url };
 
         assert.equal(loadConfig(env()).his, undefined);
-        assert.deepEqual(loadConfig(env(his)).his,
-            { database: 'Mydata', host: 'his.internal', password: 'pw', port: 3306, user: 'telemed_ro' });
-        assert.equal(loadConfig(env({ ...his, COORDINATOR_HIS_PORT: '3307' })).his?.port, 3307);
-        assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_USER: '' })), /COORDINATOR_HIS_USER must be set/u);
+        assert.deepEqual(loadConfig(env(his)).his, { secret: 's'.repeat(32), timeoutMs: 10_000, url });
+        assert.equal(loadConfig(env({ ...his, COORDINATOR_HIS_TIMEOUT_SECONDS: '3' })).his?.timeoutMs, 3000);
+        assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_SECRET: '' })), /COORDINATOR_HIS_SECRET must be set/u);
+        assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_SECRET: 'short' })), /at least 32 characters/u);
+        assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_URL: 'his-bridge/appointments.php' })), /absolute URL/u);
+        assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_URL: 'ftp://his-bridge/a.php' })), /http or https/u);
+        assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_TIMEOUT_SECONDS: '0' })), /above 0/u);
+    });
+
+    it('refuse the HIS database settings that policy no longer allows (ADR 0023)', () => {
+        assert.throws(() => loadConfig(env({ COORDINATOR_HIS_HOST: 'his.internal' })), /COORDINATOR_HIS_HOST is no longer read/u);
+        assert.equal(loadConfig(env({ COORDINATOR_HIS_HOST: ' ' })).his, undefined);
     });
 
     it('have no video player without its URL, and refuse a half-set one', () => {

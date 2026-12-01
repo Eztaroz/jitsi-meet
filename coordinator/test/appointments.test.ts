@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
-import { APPOINTMENTS_SQL, type IAppointment, appointmentKey, appointmentsFrom } from '../src/his.ts';
+import { HisAppointments, HisError, type IAppointment, type IHisConfig, appointmentKey, appointmentsFrom } from '../src/his.ts';
 import { localDate } from '../src/midnight.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
@@ -256,10 +256,19 @@ describe('a patient who joins their room with an appointment today gets an encou
 });
 
 describe('the HIS appointments lookup', () => {
-    it('reads only the appointment\'s date, time, clinic and doctor, by HN and day', () => {
-        assert.match(APPOINTMENTS_SQL, /^SELECT /u);
-        assert.doesNotMatch(APPOINTMENTS_SQL, /PNAME|\*/u);
-        assert.match(APPOINTMENTS_SQL, /WHERE HN = \? AND DATE_AP = \?/u);
+    it('reads only the appointment\'s date, time, clinic and doctor, by HN and day (the script\'s statement)', () => {
+        const script = readFileSync(new URL('../his-script/appointments.php', import.meta.url), 'utf8');
+        const sql = (/\$APPOINTMENTS_SQL = ([^;]+);/u.exec(script)?.[1] ?? '').replace(/'\s*\.\s*'/gu, '');
+
+        assert.ok(sql.startsWith('\'SELECT DATE_FORMAT(DATE_AP, \\\'%Y-%m-%d\\\') AS date_ap, TIME_AP AS time_ap, '
+            + 'CODE_AP AS code_ap, C_DOCT AS c_doct FROM Appoint '), sql);
+        assert.doesNotMatch(sql, /PNAME|\*/u);
+        assert.match(sql, /WHERE HN = \? AND DATE_AP = \? /u);
+
+        // The settings in the repository are empty: the filled file lives on the host only.
+        for (const name of [ 'HIS_HOST', 'HIS_USER', 'HIS_PASSWORD', 'SHARED_SECRET' ]) {
+            assert.match(script, new RegExp(`^\\$${name} = '';$`, 'mu'), name);
+        }
     });
 
     it('turns rows into appointments, trimming the HIS\'s padded codes', () => {
@@ -270,6 +279,13 @@ describe('the HIS appointments lookup', () => {
             { clinicCode: 'GY', date: '2026-11-25', doctorCode: 205, time: '09:30' },
             { clinicCode: 'MED', date: '2026-11-25', doctorCode: 7 }
         ]);
+    });
+
+    it('takes the earliest by the time read, not by the HIS\'s text, and one with no time last', () => {
+        const rows = [ [ 'NOTIME', 'เช้า' ], [ 'PM', '13:00' ], [ 'NULL', null ], [ 'AM', '9:30' ], [ 'RANGE', '08:00-12:00' ],
+            [ 'PM2', '13:00' ] ].map(([ code, time ]) => ({ 'c_doct': 1, 'code_ap': code, 'date_ap': '2026-11-25', 'time_ap': time }));
+
+        assert.deepEqual(appointmentsFrom(rows).map(a => a.clinicCode), [ 'RANGE', 'AM', 'PM', 'PM2', 'NOTIME', 'NULL' ]);
     });
 
     it('reads the time of day as HH:MM, and none from what is not a time', () => {
@@ -289,5 +305,81 @@ describe('the HIS appointments lookup', () => {
     it('takes the day in the service\'s time zone', () => {
         assert.equal(localDate(new Date('2026-11-25T18:00:00Z'), 'Asia/Bangkok'), '2026-11-26');
         assert.equal(localDate(new Date('2026-11-25T16:59:59Z'), 'Asia/Bangkok'), '2026-11-25');
+    });
+});
+
+describe('the appointments script, as the service asks it (ADR 0023)', () => {
+    const CONFIG: IHisConfig = { secret: 'x'.repeat(32), timeoutMs: 1000, url: 'https://his-bridge.internal/appointments.php' };
+
+    /**
+     * A stand-in for the script.
+     *
+     * @param {Function} answer - What it answers.
+     * @returns {Object} The fetch, and what it was asked.
+     */
+    function fakeScript(answer: () => Response | Promise<Response>) {
+        const asked: { body?: string; init?: RequestInit; secret: string | null; url: string; }[] = [];
+        const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+            asked.push({
+                body: init?.body?.toString(),
+                init,
+                secret: new Headers(init?.headers).get('x-coordinator-secret'),
+                url: String(input)
+            });
+
+            return answer();
+        }) as typeof fetch;
+
+        return { asked, fetchFn };
+    }
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+    it('posts the HN in the body with the secret, and reads the rows as appointments', async () => {
+        const { asked, fetchFn } = fakeScript(() => json({ appointments: [
+            { 'c_doct': 205, 'code_ap': 'GY ', 'date_ap': '2026-11-25', 'time_ap': '09:30' },
+            { 'c_doct': '7', 'code_ap': 'MED', 'date_ap': '2026-11-25', 'time_ap': null }
+        ] }));
+
+        assert.deepEqual(await new HisAppointments(CONFIG, fetchFn).appointments('12/345', '2026-11-25'), [
+            { clinicCode: 'GY', date: '2026-11-25', doctorCode: 205, time: '09:30' },
+            { clinicCode: 'MED', date: '2026-11-25', doctorCode: 7 }
+        ]);
+        assert.equal(asked.length, 1);
+        assert.equal(asked[0].url, CONFIG.url);
+        assert.equal(asked[0].init?.method, 'POST');
+        assert.equal(asked[0].init?.redirect, 'error');
+        assert.equal(asked[0].body, 'hn=12%2F345');
+        assert.equal(asked[0].secret, CONFIG.secret);
+    });
+
+    it('keeps only the asked day\'s, when the script\'s today is another day', async () => {
+        const { fetchFn } = fakeScript(() =>
+            json({ appointments: [ { 'c_doct': 1, 'code_ap': 'MED', 'date_ap': '2026-11-26', 'time_ap': '' } ] }));
+
+        assert.deepEqual(await new HisAppointments(CONFIG, fetchFn).appointments('1', '2026-11-25'), []);
+    });
+
+    it('throws, without the HN, when the script cannot be reached, refuses, or answers something else', async () => {
+        const answers: (() => Response | Promise<Response>)[] = [
+            () => Promise.reject(new TypeError('fetch failed 1111111')),
+            () => json({ error: 'unauthorized' }, 401),
+            () => json({ error: 'his_unavailable' }, 503),
+            () => new Response('<html>Warning</html>'),
+            () => json({ appointments: 'none' }),
+            () => json({ appointments: [ 'x' ] }),
+            () => json([])
+        ];
+
+        for (const answer of answers) {
+            const { fetchFn } = fakeScript(answer);
+
+            await assert.rejects(new HisAppointments(CONFIG, fetchFn).appointments('1111111', '2026-11-25'), (error: Error) => {
+                assert.ok(error instanceof HisError);
+                assert.equal(error.name, 'HisError');
+                assert.doesNotMatch(error.message, /1111111/u);
+
+                return true;
+            });
+        }
     });
 });
