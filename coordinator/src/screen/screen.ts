@@ -2674,7 +2674,10 @@
 
                 return;
             }
-            tab.location.replace(`${location.origin}${path}?jwt=${encodeURIComponent(result.body.token)}`);
+            // With the microphone and camera on, as one who comes to attend to the patient (ADR 0024). Said in the
+            // hash, as a move does: jitsi-meet reads it there or from the browser's saved settings, not config.js.
+            tab.location.replace(`${location.origin}${path}?jwt=${encodeURIComponent(result.body.token)}`
+                + '#config.startWithAudioMuted=false&config.startWithVideoMuted=false');
         });
     }
 
