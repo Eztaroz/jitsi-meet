@@ -41,8 +41,9 @@ export interface IConfig {
     database?: IMariaDbConfig;
 
     /**
-     * The hospital's system's database, read for each patient's appointments today when `COORDINATOR_HIS_HOST` is set
-     * (ADR 0019). Unset, every encounter is started by a coordinator or the hospital's system.
+     * The appointments script on a host that may read the HIS, asked for each waiting patient's appointments today
+     * when `COORDINATOR_HIS_URL` is set (ADR 0019, ADR 0023). Unset, every encounter is started by a coordinator or the
+     * hospital's system.
      */
     his?: IHisConfig;
 
@@ -149,20 +150,42 @@ export function mariaDbConfig(env: NodeJS.ProcessEnv): IMariaDbConfig {
     };
 }
 
+/** The shortest secret the appointments script takes (its `$SHARED_SECRET`). */
+const HIS_SECRET_MIN_LENGTH = 32;
+
 /**
- * Reads where the HIS database is (ADR 0019). Its user needs `SELECT` on the appointments table only.
+ * Reads where the appointments script is (ADR 0023): the service may not connect to the HIS's database, so it asks a
+ * script on a host that may.
  *
- * @param {NodeJS.ProcessEnv} env - The environment.
+ * @param {NodeJS.ProcessEnv} env - The environment, with `COORDINATOR_HIS_URL` set.
  * @returns {IHisConfig}
  */
 export function hisConfig(env: NodeJS.ProcessEnv): IHisConfig {
-    return {
-        database: required(env, 'COORDINATOR_HIS_DATABASE'),
-        host: required(env, 'COORDINATOR_HIS_HOST'),
-        password: required(env, 'COORDINATOR_HIS_PASSWORD'),
-        port: Number(env.COORDINATOR_HIS_PORT ?? 3306),
-        user: required(env, 'COORDINATOR_HIS_USER')
-    };
+    const url = required(env, 'COORDINATOR_HIS_URL');
+    let protocol: string;
+
+    try {
+        protocol = new URL(url).protocol;
+    } catch {
+        throw new Error('COORDINATOR_HIS_URL must be an absolute URL');
+    }
+    if (protocol !== 'https:' && protocol !== 'http:') {
+        throw new Error('COORDINATOR_HIS_URL must be an http or https URL');
+    }
+
+    const secret = required(env, 'COORDINATOR_HIS_SECRET');
+
+    if (secret.length < HIS_SECRET_MIN_LENGTH) {
+        throw new Error(`COORDINATOR_HIS_SECRET must be at least ${HIS_SECRET_MIN_LENGTH} characters, as the script requires`);
+    }
+
+    const seconds = Number(env.COORDINATOR_HIS_TIMEOUT_SECONDS ?? 10);
+
+    if (!(seconds > 0)) {
+        throw new Error('COORDINATOR_HIS_TIMEOUT_SECONDS must be a number of seconds above 0');
+    }
+
+    return { secret, timeoutMs: seconds * 1000, url };
 }
 
 /** The screen's path that AuthMedPSU sends the coordinator back to, behind the web server's prefix. */
@@ -221,6 +244,13 @@ export function ssoConfig(env: NodeJS.ProcessEnv, apiSecret: string): NonNullabl
  * @returns {IConfig}
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): IConfig {
+    // The HIS's database was once read directly; policy forbids it. Refused rather than ignored, so that a deployment
+    // that set it does not quietly lose its encounters from appointments (ADR 0023).
+    if (env.COORDINATOR_HIS_HOST?.trim()) {
+        throw new Error('COORDINATOR_HIS_HOST is no longer read: the HIS is read through the appointments script, '
+            + 'COORDINATOR_HIS_URL and COORDINATOR_HIS_SECRET (ADR 0023)');
+    }
+
     const config = buildConfig(env);
 
     // Without the marker the video player's own participant would be taken for a patient or for staff.
@@ -260,7 +290,7 @@ function buildConfig(env: NodeJS.ProcessEnv): IConfig {
             }
             : undefined,
         timeZone: loadTimeZone(env.COORDINATOR_TIME_ZONE?.trim()),
-        ...env.COORDINATOR_HIS_HOST?.trim() ? { his: hisConfig(env) } : {},
+        ...env.COORDINATOR_HIS_URL?.trim() ? { his: hisConfig(env) } : {},
         layout: loadLayout(env.COORDINATOR_ROOMS_FILE?.trim()),
         prosodyUrl: required(env, 'COORDINATOR_PROSODY_URL').replace(/\/+$/u, ''),
         recorderBots: workerSecretsFile ? [] : workers.recorderBots ?? [ {
