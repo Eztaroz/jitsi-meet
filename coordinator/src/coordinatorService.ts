@@ -8,6 +8,7 @@ import {
     type IAuditEntry,
     callNextEntry,
     doctorEntry,
+    joinEntry,
     moveEntry,
     questionnaireEntry,
     stageEntry,
@@ -40,6 +41,7 @@ import {
     type IVideo,
     describeRooms,
     sameRoom,
+    stationOfLounge,
     stationsOf
 } from './rooms.ts';
 import {
@@ -63,12 +65,15 @@ import { type StoreChange, diffState } from './stateChanges.ts';
 import { type IConsultation, type IMoveRecord, type IStore, newMoveRecord } from './store.ts';
 import { type ISurvey, type ISurveyAnswers, placeSurvey, surveysCsv } from './surveys.ts';
 import { type ITeam, describeTeams, stationsAt } from './teams.ts';
-import { destinationClaims } from './tokens.ts';
+import { DESTINATION_TOKEN_MS, destinationClaims } from './tokens.ts';
 import { type IVideoPlayer, VideoPlayerUnavailableError } from './videoPlayer.ts';
 import { HEARTBEAT_MS } from './workerRegistry.ts';
 
 /** How long the token a video player joins a room with lasts: it is used at once. */
 const VIDEO_PLAYER_TOKEN_MS = 5 * 60_000;
+
+/** Why a coordinator could not join a room. */
+export type JoinRefusal = 'not_a_patients_room' | 'patient_absent';
 
 /** The identity the video player joins with. */
 const VIDEO_PLAYER_IDENTITY = { id: 'video-player', name: 'Video player' };
@@ -1138,6 +1143,53 @@ export class CoordinatorService {
 
             return result;
         });
+    }
+
+    /**
+     * Lets a coordinator join a patient's room from the screen, as staff, to attend to the patient (ADR 0024): gives a
+     * token for that one room, under the coordinator's verified identity, with a destination token's lifetime.
+     *
+     * @param {Object} coordinator - The coordinator's verified identity.
+     * @param {string} room - The patient's room.
+     * @returns {Promise<{ refused?: JoinRefusal; token?: string; }>}
+     */
+    async joinRoom(coordinator: { id: string; name?: string; }, room: string): Promise<{ refused?: JoinRefusal; token?: string; }> {
+        const { auditKey: key, layout } = this._opts;
+        const audit = (outcome: 'ok' | 'refused', reason?: JoinRefusal) =>
+            this._audit(joinEntry({ at: new Date(), issuer: coordinator.id, key, layout, outcome, reason, room }));
+        const refuse = (reason: JoinRefusal) => {
+            audit('refused', reason);
+
+            return { refused: reason };
+        };
+
+        if (stationOfLounge(layout, room)) {
+            return refuse('not_a_patients_room');
+        }
+
+        const here = (await this.rooms()).find(r => r.kind === 'patient' && sameRoom(r.name, room));
+
+        if (!here?.occupants.some(o => o.role === 'patient')) {
+            return refuse('patient_absent');
+        }
+
+        const token = signToken({
+            claims: destinationClaims({
+                ...this._opts.token,
+                // A coordinator with no name is shown by their id rather than the meeting's default name.
+                identity: { id: coordinator.id, name: coordinator.name || coordinator.id },
+                lifetimeMs: DESTINATION_TOKEN_MS,
+                markers: this._opts.roleMarkers,
+                now: new Date(),
+                role: 'staff',
+                room
+            }),
+            ...this._opts.signingKey
+        });
+
+        audit('ok');
+
+        return { token };
     }
 
     /**

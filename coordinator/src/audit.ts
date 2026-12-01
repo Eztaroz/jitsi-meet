@@ -1,7 +1,8 @@
 /**
- * The audit log's entries: who asked for each move and each stage change, and what came of it, and who exported the
- * satisfaction surveys. They name no patient: a patient's room is referred to by a keyed reference, so that the log
- * can be searched for one room by someone who has the key, and tells nothing to anyone who has not (ADR 0005).
+ * The audit log's entries: who asked for each move and each stage change, and what came of it, who joined a patient's
+ * room from the screen, and who exported the satisfaction surveys. They name no patient: a patient's room is referred
+ * to by a keyed reference, so that the log can be searched for one room by someone who has the key, and tells nothing
+ * to anyone who has not (ADR 0005).
  */
 import { createHmac } from 'node:crypto';
 
@@ -24,7 +25,7 @@ export interface IAuditEntry {
     /** The day an NHSO bypass is for, as `YYYY-MM-DD`; for an export, its first day, with `lastDay` its last. */
     day?: string;
 
-    /** A move's destination: a lounge's name, or a keyed reference to a patient's room. */
+    /** A move's destination, or the room a coordinator joined: a lounge's name, or a keyed reference to a patient's room. */
     destination?: string;
 
     /** The doctor a doctor change set; absent when it took the doctor away. */
@@ -36,7 +37,7 @@ export interface IAuditEntry {
 
     /** `system` for the hospital's system, or a coordinator's verified identity id. */
     issuer: string;
-    kind: 'call_next' | 'consultation_unrecorded' | 'doctor' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
+    kind: 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
         | 'questionnaire_sent' | 'stage' | 'survey_export' | 'video';
 
     /** For an export of the NHSO bypass days, its last day, as `YYYY-MM-DD`. */
@@ -110,6 +111,24 @@ export function moveEntry(move: IMove, { at, issuer, key, layout }: {
         reason: move.reason,
         source: auditRef(key, move.origin, layout)
     };
+}
+
+/**
+ * The entry of a coordinator joining a patient's room from the screen, as staff (ADR 0024).
+ *
+ * @param {Object} options - Options.
+ * @returns {IAuditEntry}
+ */
+export function joinEntry({ at, issuer, key, layout, outcome, reason, room }: {
+    at: Date;
+    issuer: string;
+    key: string;
+    layout: ILayout;
+    outcome: 'ok' | 'refused';
+    reason?: string;
+    room: string;
+}): IAuditEntry {
+    return { at, destination: auditRef(key, room, layout), issuer, kind: 'join', outcome, reason };
 }
 
 /**

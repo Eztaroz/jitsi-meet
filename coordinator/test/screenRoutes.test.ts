@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { after, before, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
 
 import type { CoordinatorService } from '../src/coordinatorService.ts';
 import { HttpError } from '../src/http.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import type { ICoordinatorAuth } from '../src/screenAuth.ts';
-import { createScreenRoutes } from '../src/screenRoutes.ts';
+import { type IScreenSso, createScreenRoutes } from '../src/screenRoutes.ts';
+import { sessionKeyFrom, signSession } from '../src/screenSession.ts';
 
 describe('the coordinator screen files', () => {
     let server: Server;
@@ -104,5 +105,87 @@ describe('the coordinator screen files', () => {
 
         assert.deepEqual(urls.sort(), WEIGHTS.map(weight => `fonts/Niramit-${weight}.woff2`).sort());
         assert.doesNotMatch(css, /@import|https?:/);
+    });
+});
+
+describe('joining a patient\'s room from the screen (ADR 0024)', () => {
+    const KEY = sessionKeyFrom('api-secret');
+    let asked: { coordinator: unknown; room: string; }[];
+    let base: string;
+    let server: Server;
+
+    before(async () => {
+        const handle = createScreenRoutes({
+            act: async () => false,
+            service: {
+                joinRoom: async (coordinator: unknown, room: string) => {
+                    asked.push({ coordinator, room });
+
+                    return room === 'HN-2' ? { refused: 'patient_absent' } : { token: 'join-token' };
+                }
+            } as unknown as CoordinatorService,
+            sso: {
+                accounts: {
+                    coordinatorAccount: (id: string) => id === '12345' ? { name: 'From The List' } : undefined,
+                    noteCoordinatorSignIn: () => undefined
+                } as unknown as IScreenSso['accounts'],
+                authMedPsu: {} as IScreenSso['authMedPsu'],
+                sessionKey: KEY,
+                sessionTtlMs: 60_000
+            }
+        });
+
+        server = createServer((req, res) => {
+            const [ scheme, token ] = (req.headers.authorization ?? '').split(' ');
+
+            handle(req, res, scheme === 'Bearer' ? token : undefined).catch(error => {
+                res.writeHead(error instanceof HttpError ? error.status : 500).end();
+            });
+        });
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    beforeEach(() => {
+        asked = [];
+    });
+
+    after(() => {
+        server.close();
+    });
+
+    const join = (room: string, token?: string) => fetch(`${base}/screen/api/rooms/${encodeURIComponent(room)}/join`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+        method: 'POST'
+    });
+
+    it('gives the signed-in coordinator a token for the room, asked under their verified identity', async () => {
+        const response = await join('HN/1', signSession({ id: '12345', name: 'สมชาย ใจดี' }, KEY, 60_000));
+
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { token: 'join-token' });
+        assert.deepEqual(asked, [ { coordinator: { id: '12345', name: 'สมชาย ใจดี' }, room: 'HN/1' } ]);
+    });
+
+    it('answers 409 with the reason when the service refuses', async () => {
+        const response = await join('HN-2', signSession({ id: '12345' }, KEY, 60_000));
+
+        assert.equal(response.status, 409);
+        assert.deepEqual(await response.json(), { error: 'patient_absent' });
+    });
+
+    it('lets no one join without signing in as a coordinator', async () => {
+        assert.equal((await join('HN-1')).status, 401);
+        assert.equal((await join('HN-1', signSession({ id: '99999' }, KEY, 60_000))).status, 403);
+        assert.deepEqual(asked, []);
+    });
+
+    it('takes a join by POST only', async () => {
+        const response = await fetch(`${base}/screen/api/rooms/HN-1/join`, {
+            headers: { authorization: `Bearer ${signSession({ id: '12345' }, KEY, 60_000)}` }
+        });
+
+        assert.equal(response.status, 404);
+        assert.deepEqual(asked, []);
     });
 });

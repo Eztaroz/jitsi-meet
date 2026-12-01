@@ -8,9 +8,7 @@ import { type Prosody, ProsodyUnavailableError } from './prosody.ts';
 import { backendSafeRoomName } from './roomName.ts';
 import type { IRoleMarkers, IRoom } from './rooms.ts';
 import { COUNTDOWN_MS, type Command } from './rules.ts';
-import { destinationClaims } from './tokens.ts';
-
-const TOKEN_LIFETIME_MS = 5 * 60_000;
+import { DESTINATION_TOKEN_MS, destinationClaims } from './tokens.ts';
 
 /** What the move effects need from the service that owns the state. */
 export interface IMoveEffectsHooks {
@@ -55,7 +53,7 @@ export class MoveEffects {
             claims: destinationClaims({
                 ...this._opts.token,
                 identity: occupant?.identity ?? {},
-                lifetimeMs: TOKEN_LIFETIME_MS,
+                lifetimeMs: DESTINATION_TOKEN_MS,
                 markers: this._opts.roleMarkers,
                 now: new Date(),
                 role: occupant?.role ?? 'unknown',
