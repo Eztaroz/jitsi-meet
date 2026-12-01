@@ -22,6 +22,7 @@ It is for the hospital's internal network only, and is reached through the web s
 | `COORDINATOR_TOKEN_ISSUER`, `COORDINATOR_TOKEN_AUDIENCE` | The `iss` and `aud` of those tokens. Defaults `coordinator` and `jitsi`. Prosody must accept them (below). |
 | `COORDINATOR_ROOMS_FILE` | A JSON file naming the center, its stations, each station's lounge and the pathways: `{"centers": [{"id": "center-1", "stations": [{"id": "intake", "stage": "intake", "lounge": "lounge-intake"}], "clinics": [{"id": "gyn", "name": "...", "pathway": "short"}], "pathway": "short", "pathways": [{"id": "short", "stages": [{"id": "waiting", "name": "..."}, {"id": "examination", "name": "..."}, {"id": "done", "name": "..."}]}]}]}`. There is one center for now. A station is a team of staff for one stage, any stage of the center's pathways but `waiting` and `done`, and its lounge is the room where its free staff wait (ADR 0011). A station that serves several stages names them with `"stages": ["intake", "aftercare"]` instead of `"stage"`: "next patient" in its lounge takes the patient who has waited longest in their current stage across all of them, so one nurse, or two, can share one station for the stages before and after the doctor (ADR 0018). `examination` is served alone, because its queue is per doctor. Two stations may serve the same stage. Station ids and lounges are unique. A room that is no lounge is a patient's own. The service refuses to start with a file in the old format of station rooms, with top-level `stations` and `lounges`. See "Pathways" below for `pathways`, `pathway` and `clinics`, which are all optional. There is no editing in the service itself: change the file and restart. |
 | `COORDINATOR_HIS_URL`, `COORDINATOR_HIS_SECRET`, `COORDINATOR_HIS_TOKEN_ISSUER` (default `telemed-coordinator`), `COORDINATOR_HIS_TIMEOUT_SECONDS` (default 10) | Read each waiting patient's appointments today from the HIS, and start their encounter (ADR 0019; see "Encounters from appointments" below). The service never connects to the HIS's database: the URL is the appointments script, `coordinator/his-script/appointments.php`, placed on a host that may (ADR 0023). Each request carries an HS256 JWT signed with the secret, the script's `$JWT_SECRET`, 32 characters at least, and with the issuer as `iss`, the script's `$JWT_ISSUER`. Setting the URL turns it on, and then the secret is required. Unset, encounters start only from a coordinator or the hospital's system. `COORDINATOR_HIS_HOST`, the old direct connection, is refused. |
+| `COORDINATOR_HIS_TELEMED_URL`, `COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES` (default 5) | Keep a copy of today's telemed appointments, with the patients' names, read from the HIS every so many minutes, whole ones from 1 to 1440 (ADR 0026; see "Today's telemed appointments" below). The URL is the script `coordinator/his-script/telemed-appointments.php`. Setting it turns the reading on, with or without `COORDINATOR_HIS_URL`; it shares `COORDINATOR_HIS_SECRET` (then required), `COORDINATOR_HIS_TOKEN_ISSUER` and `COORDINATOR_HIS_TIMEOUT_SECONDS`. Unset, or with no clinic that has `hisCodes`, they are not read. |
 | `COORDINATOR_TIME_ZONE` | An IANA time zone, such as `Asia/Bangkok`. Default `UTC`. At every midnight in it, the encounters still open are closed as unfinished; the survey report gives its times in it. |
 | `COORDINATOR_AUDIT_KEY` | The key of the references to patients' rooms in the audit log. Defaults to the API secret. Whoever has it can tell which entries are of one room; keep it away from the people who read the log. |
 | `COORDINATOR_RETENTION_DAYS` | How long encounters, satisfaction surveys and audit entries are kept: `90` by default, as for evidence recordings. Older ones are deleted. |
@@ -153,6 +154,43 @@ docker compose exec coordinator node -e "
     issuer: process.env.COORDINATOR_HIS_TOKEN_ISSUER || 'telemed-coordinator', secret: process.env.COORDINATOR_HIS_SECRET,
     timeoutMs: 10000, url: process.env.COORDINATOR_HIS_URL }).appointments('<a test HN>', new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Bangkok' }))))"
 ```
+
+## Today's telemed appointments
+
+With `COORDINATOR_HIS_TELEMED_URL` set, the service reads every telemed appointment of today: those at a clinic code in some clinic's `hisCodes` in the rooms file (ADR 0026). The active instance reads at start and then every `COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES`; a standby never reads. It keeps each one's HN, name, time, clinic code and doctor code in its own database, in `telemed_appointments`.
+
+- A read that succeeds replaces the day's rows, so a cancelled appointment disappears and a new one appears. `telemed_reads` keeps when that was.
+- A read that fails keeps the rows, sets `failed` in `telemed_reads`, and logs `could not read the telemed appointments from the HIS` with why, and no HN or name.
+- The rows of earlier days are deleted at midnight in `COORDINATOR_TIME_ZONE`, and again when the service starts and at each retention sweep, whether or not the reading is still on.
+
+The coordinator screen's header shows **นัดรอรับบริการ**: how many of the followed clinic's appointments are outstanding, with no encounter at their clinic that day, however it would have been started. Its hint says how many of those are not in their room, how many are, and how many are late (30 minutes past their time), and it carries a warning while the last read failed. `GET /screen/api/state` gives these as counts for each clinic, in `telemed`, with no HN or name; without the URL or any `hisCodes` there is no `telemed` and no figure.
+
+Pressing the figure opens the day's appointments of the clinic followed over the board: a timeline by hour with each appointment's time and name, red with the minutes once late and faded once done, a line at the current time, and the appointments with no time last. It says when the HIS was last read and how often it is, or warns that the last read failed. Pressing an appointment goes to the patient's card: that of an encounter still open, in whichever clinic (the screen then shows every clinic), or their room in the strip of patients in no queue; without one, the screen says why.
+
+Only the open popup asks for the list, with the state's refresh: `GET /screen/api/telemed?clinic=<id>` (every clinic without `clinic`) answers `{appointments, everyMinutes, failed, readAt}`, each appointment with `hn`, `name`, `time`, `clinic`, `doctorCode`, `status` (`absent`, `in_room`, `serving` or `done`), `stage`, `lateMinutes` and `card` (`{encounterId}` or `{room}`). It names patients, so it needs a signed-in coordinator; it answers `404` where the appointments are not read.
+
+### The telemed appointments script
+
+`coordinator/his-script/telemed-appointments.php` goes beside `appointments.php`, on the same host and written to the same constraints (see "The appointments script" above): the host's `config.php` and `mysql.php`, the read-only replica, PHP 5.3 and later, and no database password of its own. It was checked on PHP 8.4 only, with stand-ins for those two files; check it on the host.
+
+1. **Put the file in the same directory as `appointments.php`.** The connection's user needs no more than it has: `SELECT` on `Mydata.Appoint`.
+2. **Fill the settings at the top of the file on the host** with the same values as in `appointments.php`: `$JWT_SECRET`, `$JWT_ISSUER` and `$TIME_ZONE`, which must be the deployment's `COORDINATOR_TIME_ZONE`. Fill `$ALLOWED_IPS`: the answer holds patients' names. Never commit the filled file.
+3. **Set `COORDINATOR_HIS_TELEMED_URL`** to the file's address, such as `https://<host>/<path>/telemed-appointments.php`, with `COORDINATOR_HIS_SECRET`, check that the telemed clinics have their `hisCodes` in the rooms file, and redeploy the coordinator.
+
+The service asks with the same kind of token as for `appointments.php`:
+
+```
+POST <COORDINATOR_HIS_TELEMED_URL>
+Authorization: Bearer <JWT>
+X-Coordinator-Token: <the same JWT>
+Content-Type: application/json
+
+{"clinicCodes": ["GYN", "MED"]}
+```
+
+The script answers `{"statusCode": 200, "data": {"date": "2026-11-25", "appointments": [{"hn": "<HN>", "pname": "<name>", "time_ap": "09:30", "code_ap": "GYN", "c_doct": 205}]}}`: today's rows in its `$TIME_ZONE` at those codes, 5000 at most. The caller cannot choose the day. The service refuses an answer whose `date` is not its own today, as for a moment around midnight, and reads again at the next interval.
+
+It refuses as `appointments.php` does, except that `400` means no clinic codes, a code that is not one to three letters or digits, or more than 50 codes. One such code in the rooms file fails every read, with `statusCode` 400 in the service's log. It logs error numbers only, never error texts or patient data.
 
 ## Waiting videos
 

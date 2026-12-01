@@ -42,10 +42,16 @@
         [ 'long', 'เกิน 15 นาที', 'alert' ]
     ];
 
+    /** Why an appointment with no card goes nowhere: its encounter is done, or its patient has not come. */
+    const NO_CARD: Record<'absent' | 'done', string> = {
+        absent: 'ผู้ป่วยยังไม่เข้าห้อง จึงยังไม่มีการ์ดให้ไป',
+        done: 'encounter เสร็จแล้ว จึงไม่มีการ์ดให้ไป'
+    };
+
     /** How long a notice that something went well stays; one that something went wrong stays until it is closed. */
     const OK_NOTICE_MS = 5000;
 
-    /** How long a room asked for from the queue stays picked out. */
+    /** How long a card gone to, of a room or of the board, stays picked out. */
     const SPOTLIGHT_MS = 3000;
     const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -313,8 +319,60 @@
         rooms: IRoom[];
         stages: { id: string; name: string; }[];
         teams: ITeam[];
+
+        /** Today's telemed appointments in figures (ADR 0026); none while the service does not read them. */
+        telemed?: ITelemed;
         videoCatalogue?: { id: string; title: string; }[];
         videos?: { encounterId: string; video: string; }[];
+    }
+
+    /** Today's telemed appointments of each clinic, and how fresh the copy they are counted from is. */
+    interface ITelemed {
+        clinics: Record<string, { inRoom: number; late: number; outstanding: number; total: number; }>;
+        failed: boolean;
+
+        /** When the day was last read from the HIS; none before the day's first read. */
+        readAt?: string;
+    }
+
+    /** One of today's telemed appointments, as the popup's list has it (ADR 0026). */
+    interface IListedAppointment {
+
+        /** The patient's card on the board, if they have one: of an encounter in a queue, or of their room. */
+        card?: ICardRef;
+
+        /** The clinic's id. */
+        clinic: string;
+        doctorCode: number;
+        hn: string;
+
+        /** How long past its time, once an outstanding appointment is late. */
+        lateMinutes?: number;
+        name: string;
+
+        /** The stage of the open encounter, while `serving`. */
+        stage?: string;
+        status: 'absent' | 'done' | 'in_room' | 'serving';
+
+        /** `HH:MM`; none when the HIS keeps no time that can be read. */
+        time?: string;
+    }
+
+    /** Which card of the board: an encounter's in a queue, or a room's among the patients in no queue. */
+    interface ICardRef {
+        encounterId?: string;
+        room?: string;
+    }
+
+    /** Today's telemed appointments of the clinic followed, and how fresh they are. */
+    interface IAppointmentList {
+        appointments: IListedAppointment[];
+
+        /** How long, when it was asked for, until the day it is of was over. */
+        endsInMs: number;
+        everyMinutes?: number;
+        failed: boolean;
+        readAt?: string;
     }
 
     /** How the day is going, as the service counts it. */
@@ -358,6 +416,8 @@
     const clinicNodes = new Map<string, HTMLButtonElement>();
     const unqueuedNodes = new Map<string, HTMLElement>();
     const attentionNodes = new Map<string, HTMLLIElement>();
+    const hourNodes = new Map<string, HTMLElement>();
+    const appointmentNodes = new Map<string, HTMLButtonElement>();
 
     /** Whether the attention list shows its rows. */
     let attentionOpen = false;
@@ -370,6 +430,26 @@
 
     /** The service's time at that read, which lateness for an appointment is told by: the desk's clock may be wrong. */
     let latestAt = Date.now();
+
+    /**
+     * The popup of today's telemed appointments: whether it is open, the list it last read, and whether the last
+     * request for it failed. The requests are numbered, so that a late answer never replaces a newer one, nor one to
+     * an earlier opening shows at all. The list is held until its day is over, by the desk's clock.
+     */
+    const popup: {
+        applied: number;
+        asked: number;
+        list?: IAppointmentList;
+        listEnds: number;
+        open: boolean;
+        unreadable: boolean;
+    } = {
+        applied: 0,
+        asked: 0,
+        listEnds: 0,
+        open: false,
+        unreadable: false
+    };
 
     /** The encounter whose panel is open, if one is. */
     let selected: string | undefined;
@@ -385,9 +465,9 @@
     const filter = { kind: '',
         text: '' };
 
-    /** The room picked out from the queue, until when. */
-    let spotlight = { room: '',
-        until: 0 };
+    /** The room picked out from the queue, for as long as it is: the rooms are drawn anew, and it stays picked out. */
+    let spotlitRoom = '';
+    let spotlightTimer: ReturnType<typeof setTimeout> | undefined;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -596,6 +676,16 @@
     }
 
     /**
+     * Whether a telemed appointment is outstanding: no encounter at its clinic serves it.
+     *
+     * @param {Object} appointment - The appointment.
+     * @returns {boolean}
+     */
+    function isOutstanding({ status }: IListedAppointment): boolean {
+        return status === 'absent' || status === 'in_room';
+    }
+
+    /**
      * The letters that stand for a name: the first of the first two words in Latin script, or the first consonant of
      * a Thai name, past the vowels written before it.
      *
@@ -714,6 +804,7 @@
     function showSignIn(message?: string): void {
         clearTimeout(timer);
         closeDetail(false);
+        closeAppointments(false);
         sessionStorage.removeItem(TOKEN_KEY);
 
         // Another person may sign in at this tab next, an expired token's included.
@@ -782,6 +873,412 @@
             active.map(stage => `${stage[1]} ${inStage(stage[0])}`).join(' · '));
         figure('stat-rooms', open.length, `เปิด ${open.length} จาก ${state.rooms.length} ห้อง · ผู้ป่วย ${
             people('patient')} · เจ้าหน้าที่ ${people('staff')}`);
+    }
+
+    /**
+     * Draws the header's figure of today's outstanding telemed appointments, of the clinic followed or of every clinic:
+     * its hint says what they are made of, and it carries a warning while the HIS cannot be read.
+     *
+     * @param {Object|undefined} telemed - What the state says of them; without it there is no figure.
+     * @returns {void}
+     */
+    function drawAppointments(telemed?: ITelemed): void {
+        const figure = $('stat-appt');
+
+        figure.hidden = !telemed;
+        if (!telemed) {
+            closeAppointments(false);
+
+            return;
+        }
+
+        const { clinics, failed: unreadable, readAt } = telemed;
+        const sum = { inRoom: 0,
+            late: 0,
+            outstanding: 0,
+            total: 0 };
+
+        for (const [ id, of ] of Object.entries(clinics)) {
+            if (!CLINIC_SHOWN || id === CLINIC_SHOWN) {
+                sum.inRoom += of.inRoom;
+                sum.late += of.late;
+                sum.outstanding += of.outstanding;
+                sum.total += of.total;
+            }
+        }
+
+        // Before the day's first read there is nothing to count: a zero would say that nobody is waited for.
+        const hint = readAt
+            ? [ `นัด telemed วันนี้ ${sum.total}`, `ยังไม่เข้าห้อง ${sum.outstanding - sum.inRoom}`,
+                `อยู่ในห้องแต่ยังไม่เริ่ม ${sum.inRoom}`, `สาย ${sum.late}` ]
+            : [ 'ยังไม่มีข้อมูลนัดของวันนี้จาก HIS' ];
+
+        if (unreadable) {
+            hint.push(readAt ? `อ่าน HIS ไม่ได้ (ข้อมูลเมื่อ ${clockTime(readAt)})` : 'อ่าน HIS ไม่ได้');
+        }
+        setText($('stat-outstanding'), readAt ? String(sum.outstanding) : '–');
+        figure.title = hint.join(' · ');
+        figure.dataset.stale = String(unreadable);
+        (figure.querySelector('.stat-stale') as HTMLElement).hidden = !unreadable;
+    }
+
+    /**
+     * Opens today's telemed appointments over the board, under the header. The header stays in sight, but of it only
+     * the figure of appointments stays in reach.
+     *
+     * @returns {void}
+     */
+    function openAppointments(): void {
+        popup.open = true;
+        $('appts').hidden = false;
+        setBehindAppointments(true);
+        drawAppointmentList();
+        loadAppointments();
+        $('appts-close').focus({ preventScroll: true });
+    }
+
+    /**
+     * Closes today's telemed appointments, if they are open. The patients' names leave the page with them.
+     *
+     * @param {boolean} [refocus] - Whether the focus goes back to the header's figure.
+     * @returns {void}
+     */
+    function closeAppointments(refocus = true): void {
+        if (!popup.open) {
+            return;
+        }
+        popup.open = false;
+        popup.list = undefined;
+        popup.unreadable = false;
+        popup.applied = popup.asked;
+        $('appts').hidden = true;
+        $('appts-hours').textContent = '';
+        hourNodes.clear();
+        appointmentNodes.clear();
+        setBehindAppointments(false);
+        if (refocus) {
+            $('stat-appt').focus({ preventScroll: true });
+        }
+    }
+
+    /**
+     * Takes what is behind the popup out of reach, or gives it back: the views, and all of the header but the figure
+     * that opened it, which wears its tone meanwhile.
+     *
+     * @param {boolean} behind - Whether it is out of reach.
+     * @returns {void}
+     */
+    function setBehindAppointments(behind: boolean): void {
+        document.querySelectorAll<HTMLElement>('.brand, #views, .stats > :not(#stat-appt), .nhso, #who, .view')
+            .forEach(node => {
+                node.inert = behind;
+            });
+        (document.querySelector('.topbar') as HTMLElement).dataset.popup = String(behind);
+        $('stat-appt').setAttribute('aria-expanded', String(behind));
+    }
+
+    /**
+     * Starts the popup under the header, whose height depends on how it wraps.
+     *
+     * @returns {void}
+     */
+    function placeAppointments(): void {
+        const header = (document.querySelector('.topbar') as HTMLElement).getBoundingClientRect();
+
+        $('appts').style.paddingTop = `${Math.max(0, header.bottom)}px`;
+    }
+
+    /**
+     * Reads today's telemed appointments of the clinic followed and draws them. Only the open popup asks, as the list
+     * names patients. A list that cannot be read leaves the last one, and the popup says so.
+     *
+     * @returns {void}
+     */
+    function loadAppointments(): void {
+        const token = sessionStorage.getItem(TOKEN_KEY);
+
+        if (!popup.open || !token) {
+            return;
+        }
+
+        // The names of a day that is over go, whether or not a list of the new day can be read.
+        if (popup.list && Date.now() >= popup.listEnds) {
+            popup.list = undefined;
+            drawAppointmentList();
+        }
+
+        const request = ++popup.asked;
+        const askedAt = Date.now();
+        const outdated = () => !popup.open || request <= popup.applied || sessionStorage.getItem(TOKEN_KEY) !== token;
+        const show = (list?: IAppointmentList) => {
+            if (outdated()) {
+                return;
+            }
+            popup.applied = request;
+            if (list) {
+                popup.list = list;
+                popup.listEnds = askedAt + list.endsInMs;
+            }
+            popup.unreadable = !list;
+            drawAppointmentList();
+        };
+
+        fetch(`screen/api/telemed?clinic=${encodeURIComponent(CLINIC_SHOWN)}`,
+            { headers: { Authorization: `Bearer ${token}` } })
+            .then(response => response.ok ? response.json() : undefined)
+            .then(show)
+            .catch(() => show());
+    }
+
+    /**
+     * Says when the HIS was last read and how often it is, or warns that it, or the list, could not be read.
+     *
+     * @returns {void}
+     */
+    function drawAppointmentNote(): void {
+        const { list, unreadable } = popup;
+        const note = $('appts-note');
+        const warn = unreadable || Boolean(list?.failed);
+        const every = list?.everyMinutes ? ` · อัปเดตทุก ${list.everyMinutes} นาที` : '';
+        let text: string;
+
+        if (unreadable) {
+            text = list
+                ? 'อ่านรายการนัดจากระบบไม่ได้ · แสดงรายการที่อ่านได้ก่อนหน้านี้'
+                : 'อ่านรายการนัดจากระบบไม่ได้ กำลังลองใหม่';
+        } else if (!list) {
+            text = 'กำลังอ่านรายการนัด';
+        } else if (list.failed) {
+            text = list.readAt
+                ? `อ่าน HIS ไม่ได้ · แสดงข้อมูลที่อ่านได้ล่าสุดเมื่อ ${clockTime(list.readAt)}`
+                : 'อ่าน HIS ไม่ได้ · ยังไม่มีข้อมูลนัดของวันนี้';
+        } else {
+            text = list.readAt
+                ? `อัปเดตจาก HIS ล่าสุด ${clockTime(list.readAt)}${every}`
+                : `ยังไม่มีข้อมูลนัดของวันนี้จาก HIS${every}`;
+        }
+        note.dataset.stale = String(warn);
+        $('appts-note-icon').setAttribute('href', warn ? '#i-alert' : '#i-info');
+        setText($('appts-note-text'), text);
+    }
+
+    /**
+     * Draws the open popup: its title, how fresh the list is, a row for each hour from the first appointment's to the
+     * last's with a line at the current time, and a last row for the appointments with no time.
+     *
+     * @returns {void}
+     */
+    function drawAppointmentList(): void {
+        if (!popup.open) {
+            return;
+        }
+
+        const { list } = popup;
+        const all = list?.appointments ?? [];
+        const focused = document.activeElement as HTMLElement | null;
+        const count = $('appts-count');
+        const clinic = CLINIC_SHOWN ? CLINIC_NAMES[CLINIC_SHOWN] : 'ทุกคลินิก';
+
+        setText($('appts-title'), `นัด telemed วันนี้ · ${clinic}`);
+
+        // Before the day's first read there is nothing to count: a zero would say that nobody is waited for.
+        count.hidden = !list?.readAt;
+        setText(count, `รอ ${all.filter(isOutstanding).length} / ${all.length}`);
+        drawAppointmentNote();
+        $('appts-none').hidden = !list?.readAt || all.length > 0;
+
+        // The HIS may hold the same appointment twice: each gets a chip of its own.
+        const seen: Record<string, number> = {};
+        const drawn = new Set<string>();
+        const chip = (appointment: IListedAppointment) => {
+            const same = [ appointment.hn, appointment.clinic, appointment.time, appointment.doctorCode ].join('|');
+
+            seen[same] = (seen[same] ?? 0) + 1;
+
+            const key = `${same}|${seen[same]}`;
+            const node = kept(appointmentNodes, key, createAppointment);
+
+            drawn.add(key);
+            updateAppointment(node, appointment);
+
+            return node;
+        };
+        const timed = all.filter(a => a.time);
+        const untimed = all.filter(a => !a.time);
+        const rows = timed.length ? drawTimeline(timed, chip) : [];
+
+        if (untimed.length) {
+            rows.push(drawHour('none', 'ไม่ระบุเวลา', untimed, untimed.map(chip)));
+        }
+        arrange($('appts-hours'), rows);
+        hourNodes.forEach((row, key) => row.isConnected || hourNodes.delete(key));
+        appointmentNodes.forEach((_, key) => drawn.has(key) || appointmentNodes.delete(key));
+        placeAppointments();
+
+        // A chip that changed its place was taken out of the page for a moment, which takes the focus off it.
+        if (focused?.isConnected && document.activeElement !== focused) {
+            focused.focus({ preventScroll: true });
+        }
+    }
+
+    /**
+     * Draws a row for each hour from the first appointment's to the last's, with the line at the time of the last read
+     * of the state. Before the first hour or after the last, the line stays at that end.
+     *
+     * @param {Object[]} timed - The appointments with a time, at least one.
+     * @param {Function} chip - Draws an appointment's chip.
+     * @returns {HTMLElement[]}
+     */
+    function drawTimeline(timed: IListedAppointment[],
+            chip: (appointment: IListedAppointment) => HTMLElement): HTMLElement[] {
+        const hourOf = (appointment: IListedAppointment) => Number(appointment.time?.split(':')[0]);
+        const first = Math.min(...timed.map(hourOf));
+        const last = Math.max(...timed.map(hourOf));
+        const now = new Date(latestAt);
+        const minutes = (now.getHours() * 60) + now.getMinutes();
+        const nowHour = Math.min(last, Math.max(first, now.getHours()));
+
+        return Array.from({ length: last - first + 1 }, (_, i) => {
+            const hour = first + i;
+            const own = timed.filter(a => hourOf(a) === hour);
+            const row = drawHour(String(hour), `${String(hour).padStart(2, '0')}:00`, own, own.map(chip));
+            const line = row.querySelector('.ap-now') as HTMLElement;
+
+            row.dataset.past = String((hour + 1) * 60 <= minutes);
+            line.hidden = hour !== nowHour;
+            if (hour === nowHour) {
+                const share = Math.min(1, Math.max(0, (minutes - (hour * 60)) / 60));
+
+                line.style.top = `${share * 100}%`;
+
+                // The label goes above the line where below it there is no row left.
+                line.dataset.end = String(share === 1);
+                setText(line.firstElementChild as Element, `ตอนนี้ ${clockTime(now.toISOString())}`);
+            }
+
+            return row;
+        });
+    }
+
+    /**
+     * Draws a row of the timeline: its label, how many of its appointments are still outstanding out of how many, and
+     * their chips.
+     *
+     * @param {string} key - Which row.
+     * @param {string} label - Its label.
+     * @param {Object[]} own - Its appointments.
+     * @param {HTMLElement[]} chips - Their chips.
+     * @returns {HTMLElement}
+     */
+    function drawHour(key: string, label: string, own: IListedAppointment[], chips: HTMLElement[]): HTMLElement {
+        const row = kept(hourNodes, key, () => {
+            const node = el('div', undefined, 'ap-hour');
+            const head = el('div', undefined, 'ap-label');
+            const line = el('div', undefined, 'ap-now');
+
+            head.append(el('span', label), el('small'));
+            line.hidden = true;
+            line.appendChild(el('span'));
+            node.dataset.hour = key;
+            node.append(head, el('div', undefined, 'ap-chips'), line);
+
+            return node;
+        });
+        const body = row.querySelector('.ap-chips') as HTMLElement;
+
+        setText(row.querySelector('small') as Element,
+            own.length ? `รอ ${own.filter(isOutstanding).length}/${own.length}` : '');
+        arrange(body, chips.length ? chips : [ body.querySelector('.ap-empty') ?? el('span', '—', 'ap-empty') ]);
+
+        return row;
+    }
+
+    /**
+     * Makes an appointment's chip.
+     *
+     * @returns {HTMLButtonElement}
+     */
+    function createAppointment(): HTMLButtonElement {
+        const chip = el('button', undefined, 'ap-chip');
+
+        chip.type = 'button';
+        chip.append(el('i', undefined, 'ap-dot'), el('span', undefined, 'ap-time'), el('span', undefined, 'ap-name'),
+            el('span', undefined, 'ap-late'));
+
+        return chip;
+    }
+
+    /**
+     * Brings an appointment's chip up to date: its time, name and lateness, and as its hint the rest. Pressed, it goes
+     * to the patient's card, or says why it cannot.
+     *
+     * @param {HTMLButtonElement} chip - The chip.
+     * @param {Object} appointment - The appointment.
+     * @returns {void}
+     */
+    function updateAppointment(chip: HTMLButtonElement, appointment: IListedAppointment): void {
+        const { card, clinic, doctorCode, hn, lateMinutes, name, stage, status, time } = appointment;
+        const part = (selector: string) => chip.querySelector(selector) as HTMLElement;
+        const late = part('.ap-late');
+        const stands = {
+            absent: 'ยังไม่เข้าห้อง',
+            done: 'เสร็จแล้ว',
+            'in_room': 'อยู่ในห้อง ยังไม่เริ่ม',
+            serving: STAGE_NAMES[stage ?? ''] ?? 'ระหว่างบริการ'
+        }[status];
+        const nowhere = NO_CARD[status === 'done' ? 'done' : 'absent'];
+
+        chip.title = [
+            `HN ${hn}`,
+            CLINIC_NAMES[clinic] ?? clinic,
+            `แพทย์ ${doctorCode}`,
+            stands,
+            ...lateMinutes === undefined ? [] : [ `สาย ${lateMinutes} นาที` ],
+            card ? 'กดเพื่อไปที่การ์ด' : nowhere
+        ].join(' · ');
+        chip.dataset.state = status;
+        chip.dataset.late = String(lateMinutes !== undefined);
+        chip.dataset.go = String(Boolean(card));
+        setText(part('.ap-time'), time ?? '—');
+        setText(part('.ap-name'), name || `HN ${hn}`);
+        late.hidden = lateMinutes === undefined;
+        setText(late, lateMinutes === undefined ? '' : `+${lateMinutes}`);
+        chip.onclick = () => card ? goToCard(card) : say(`HN ${hn}: ${nowhere}`);
+    }
+
+    /**
+     * Closes the popup and takes the coordinator to a patient's card, picked out for a moment: in a queue, showing
+     * every clinic if the one followed keeps it off the board, or among the patients in no queue.
+     *
+     * @param {Object} ref - Which card.
+     * @returns {void}
+     */
+    function goToCard({ encounterId, room }: ICardRef): void {
+        const find = () => encounterId === undefined
+            ? unqueuedNodes.get(room ?? '')
+            : Array.from(ticketNodes).find(([ key ]) => key.endsWith(`|${encounterId}`))?.[1];
+
+        closeAppointments(false);
+        showView('queue');
+        say();
+
+        if (!find() && CLINIC_SHOWN
+                && Object.values(latest?.queues ?? {}).flat().some(e => e.encounterId === encounterId)) {
+            pickClinic('');
+            say('แสดงทุกคลินิกแล้ว เพราะการ์ดอยู่ที่คลินิกอื่น', 'ok');
+        }
+
+        const card = find();
+
+        // The board may be a read behind the list, or ahead of it.
+        if (!card) {
+            say('ยังไม่พบการ์ดของผู้ป่วยบนกระดาน ลองใหม่อีกครั้ง');
+            $('stat-appt').focus({ preventScroll: true });
+
+            return;
+        }
+        spotlight(card);
+        card.querySelector<HTMLElement>('.card-open, .uq-go')?.focus({ preventScroll: true });
     }
 
     /**
@@ -1313,8 +1810,8 @@
     }
 
     /**
-     * Draws the clinic filter, and below it the board with the patients of the clinic picked, or of every clinic. The
-     * header's figures and everything else stay the center's.
+     * Draws the clinic filter, and below it the board with the patients of the clinic picked, or of every clinic. So
+     * does the header's figure of appointments; its other figures and everything else stay the center's.
      *
      * @param {Object} state - The state.
      * @returns {void}
@@ -1325,6 +1822,7 @@
         // A clinic kept from before that the center no longer has shows all of them.
         CLINIC_SHOWN = state.clinics.some(c => c.id === clinicPick) ? clinicPick : '';
         drawClinicFilter(state);
+        drawAppointments(state.telemed);
 
         const shown = (entries: IQueueEntry[]) =>
             CLINIC_SHOWN ? entries.filter(e => e.clinic === CLINIC_SHOWN) : entries;
@@ -2576,11 +3074,30 @@
             setFilter('', '');
         }
         showView('rooms');
-        spotlight = { room: card.dataset.room ?? '',
-            until: Date.now() + SPOTLIGHT_MS };
+        spotlight(card, card.dataset.room);
+    }
+
+    /**
+     * Brings a card into view and picks it out, alone, for a moment.
+     *
+     * @param {HTMLElement} card - The card.
+     * @param {string} [room] - The room, for a room's card, which stays picked out when drawn anew.
+     * @returns {void}
+     */
+    function spotlight(card: HTMLElement, room = ''): void {
+        const unspot = () => {
+            spotlitRoom = '';
+            document.querySelectorAll('.spotlight').forEach(node => node.classList.remove('spotlight'));
+        };
+
+        clearTimeout(spotlightTimer);
+        unspot();
+        spotlitRoom = room;
         card.classList.add('spotlight');
+        spotlightTimer = setTimeout(unspot, SPOTLIGHT_MS);
         card.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-            block: 'center' });
+            block: 'center',
+            inline: 'nearest' });
     }
 
     /**
@@ -2857,7 +3374,7 @@
         card.dataset.open = String(room.open);
         card.dataset.search = [ room.name, ...room.occupants.map(o => o.identity?.name || o.displayName || '') ]
             .join(' ').toLowerCase();
-        if (spotlight.room === room.name && Date.now() < spotlight.until) {
+        if (spotlitRoom === room.name) {
             card.classList.add('spotlight');
         }
         head.appendChild(el('span', undefined, 'tile')).appendChild(icon(KINDS.find(k => k[0] === room.kind)?.[2] ?? 'door'));
@@ -3482,6 +3999,10 @@
         drawAttention();
     });
     $('stat-moves').addEventListener('click', () => showView('rooms'));
+    $('stat-appt').addEventListener('click', () => popup.open ? closeAppointments() : openAppointments());
+    $('appts-close').addEventListener('click', () => closeAppointments());
+    $('appts-scrim').addEventListener('click', () => closeAppointments());
+    window.addEventListener('resize', () => popup.open && placeAppointments());
     $('nhso-chip').addEventListener('click', () => showNhsoControl(Boolean($('nhso-pop').hidden)));
 
     /**
@@ -3511,6 +4032,13 @@
     });
     document.addEventListener('keydown', event => {
         if (event.key !== 'Escape') {
+            return;
+        }
+
+        // The popup of appointments leaves nothing else open to close.
+        if (popup.open) {
+            closeAppointments();
+
             return;
         }
 
@@ -3656,6 +4184,8 @@
                 drawAttention();
             })
             .then(() => {
+                // Only while the popup is open, and after the state: its cards are then on the board.
+                loadAppointments();
                 clearTimeout(timer);
                 if (sessionStorage.getItem(TOKEN_KEY)) {
                     timer = setTimeout(refresh, REFRESH_MS);

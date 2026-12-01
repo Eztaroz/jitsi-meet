@@ -15,7 +15,7 @@ import {
     unrecordedEntry,
     videoEntry
 } from './audit.ts';
-import { type IAppointment, type IAppointmentSource, appointmentKey } from './his.ts';
+import { type IAppointment, type IAppointmentSource, type IDayAppointmentSource, appointmentKey } from './his.ts';
 import { signToken } from './jwt.ts';
 import { log } from './log.ts';
 import { localDate, nextMidnight } from './midnight.ts';
@@ -32,6 +32,7 @@ import {
 import type { IRecorderBot } from './recorderBot.ts';
 import { backendSafeRoomName } from './roomName.ts';
 import {
+    type IClinic,
     type ILayout,
     type IOccupant,
     type IRoleMarkers,
@@ -65,6 +66,7 @@ import { type StoreChange, diffState } from './stateChanges.ts';
 import { type IConsultation, type IMoveRecord, type IStore, newMoveRecord } from './store.ts';
 import { type ISurvey, type ISurveyAnswers, placeSurvey, surveysCsv } from './surveys.ts';
 import { type ITeam, describeTeams, stationsAt } from './teams.ts';
+import { type ITelemedToday, TelemedReader } from './telemedReader.ts';
 import { DESTINATION_TOKEN_MS, destinationClaims } from './tokens.ts';
 import { type IVideoPlayer, VideoPlayerUnavailableError } from './videoPlayer.ts';
 import { HEARTBEAT_MS } from './workerRegistry.ts';
@@ -242,6 +244,9 @@ export class CoordinatorService {
         /** The HIS, read for each waiting patient's appointments today (ADR 0019). Unset, it is not read. */
         appointments?: IAppointmentSource;
         auditKey: string;
+
+        /** The HIS, read for the day's telemed appointments (ADR 0026). Unset, it is not read for them. */
+        dayAppointments?: IDayAppointmentSource;
         layout: ILayout;
 
         /** The recorder bots that have fallen silent; their consultations are taken over (ADR 0016). Unset, none are. */
@@ -293,6 +298,7 @@ export class CoordinatorService {
     private readonly _appointmentChecks = new Map<string, { at: number; outcome?: AppointmentOutcome; }>();
     private _waitingWatch?: NodeJS.Timeout;
     private _checkingWaiting = false;
+    private readonly _telemed: TelemedReader;
 
     /**
      * When this process first saw each patient who waits in their own room without an encounter, by room. Nothing
@@ -324,6 +330,12 @@ export class CoordinatorService {
      */
     constructor(opts: CoordinatorService['_opts']) {
         this._opts = opts;
+        this._telemed = new TelemedReader({
+            clinics: this._clinics(),
+            source: opts.dayAppointments,
+            store: opts.store,
+            timeZone: opts.timeZone
+        });
         this._state = opts.store.load();
 
         // A stage that still holds open encounters cannot be taken out of the configuration (ADR 0013).
@@ -835,6 +847,54 @@ export class CoordinatorService {
         }
 
         return {};
+    }
+
+    /**
+     * Starts reading the day's telemed appointments from the HIS (ADR 0026), as `TelemedReader.start` does. Only the
+     * active instance has a service, so a standby never reads them.
+     *
+     * @param {number} everyMs - How often.
+     * @returns {void}
+     */
+    startTelemedReads(everyMs: number): void {
+        this._telemed.start(everyMs);
+    }
+
+    /**
+     * Reads today's telemed appointments from the HIS once, as `TelemedReader.read` does.
+     *
+     * @returns {Promise<void>}
+     */
+    readTelemedAppointments(): Promise<void> {
+        return this._telemed.read();
+    }
+
+    /**
+     * Today's telemed appointments, each with where it stands, as `TelemedReader.today` gives them.
+     *
+     * @param {IRoom[]} rooms - The rooms now, from `rooms()`.
+     * @returns {Object|undefined} Nothing when they are not read.
+     */
+    telemedToday(rooms: IRoom[]): ITelemedToday | undefined {
+        return this._telemed.today(this._state.encounters, rooms);
+    }
+
+    /**
+     * How often the day's telemed appointments are read from the HIS.
+     *
+     * @returns {number|undefined} In minutes; none before reading has started.
+     */
+    telemedEveryMinutes(): number | undefined {
+        return this._telemed.everyMinutes();
+    }
+
+    /**
+     * Every center's clinics.
+     *
+     * @returns {IClinic[]}
+     */
+    private _clinics(): IClinic[] {
+        return this._opts.layout.centers.flatMap(c => c.clinics ?? []);
     }
 
     /**
@@ -1821,7 +1881,7 @@ export class CoordinatorService {
      * @returns {Object[]}
      */
     clinics(): { id: string; name: string; }[] {
-        return this._opts.layout.centers.flatMap(c => c.clinics ?? []).map(({ id, name }) => ({ id, name: name ?? id }));
+        return this._clinics().map(({ id, name }) => ({ id, name: name ?? id }));
     }
 
     /**
@@ -1879,6 +1939,7 @@ export class CoordinatorService {
             const delay = nextMidnight(new Date(), this._opts.timeZone).getTime() - Date.now();
 
             this._midnight = setTimeout(() => {
+                this._telemed.deleteEarlierDays();
                 this._serial(async () => this._commit(step(this._state, { at: new Date(), type: 'close_day' }).state))
                     .catch(error => log.error('could not close the day', { error: (error as Error).name }))
                     .finally(arm);
@@ -2196,6 +2257,7 @@ export class CoordinatorService {
         clearInterval(this._retention);
         clearInterval(this._takeover);
         clearInterval(this._waitingWatch);
+        this._telemed.stop();
         clearInterval(this._nhsoWatch);
         clearTimeout(this._midnight);
         for (const timer of this._timers.values()) {
@@ -2381,8 +2443,15 @@ export class CoordinatorService {
             }
         }).catch(error => log.error('the retention sweep failed', { error: (error as Error).name }));
 
-        sweep();
-        this._retention = setInterval(sweep, this._opts.retentionSweepMs);
+        // Earlier days' telemed appointments go at midnight; this is for a midnight the service was not running, or
+        // could not write.
+        const sweepAll = () => {
+            this._telemed.deleteEarlierDays();
+            sweep();
+        };
+
+        sweepAll();
+        this._retention = setInterval(sweepAll, this._opts.retentionSweepMs);
         this._retention.unref();
     }
 

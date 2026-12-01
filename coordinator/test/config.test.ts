@@ -252,6 +252,38 @@ describe('the settings', () => {
         assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_TIMEOUT_SECONDS: '0' })), /above 0/u);
     });
 
+    it('read the telemed appointments only with their own script, every five minutes unless set (ADR 0026)', () => {
+        const url = 'https://his-bridge.internal/telemed/telemed-appointments.php';
+        const telemed = { COORDINATOR_HIS_SECRET: 's'.repeat(32), COORDINATOR_HIS_TELEMED_URL: url };
+        const every = (minutes: string) =>
+            loadConfig(env({ ...telemed, COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES: minutes }));
+
+        assert.equal(loadConfig(env()).hisTelemed, undefined);
+        assert.equal(loadConfig(env({ COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES: '5' })).hisTelemed, undefined);
+        assert.deepEqual(loadConfig(env(telemed)).hisTelemed,
+            { everyMs: 300_000, issuer: 'telemed-coordinator', secret: 's'.repeat(32), timeoutMs: 10_000, url });
+
+        // The two scripts are turned on apart: this one alone does not start encounters from appointments.
+        assert.equal(loadConfig(env(telemed)).his, undefined);
+        const renamed = env({ ...telemed, COORDINATOR_HIS_TOKEN_ISSUER: 'tele-meet' });
+
+        assert.equal(loadConfig(renamed).hisTelemed?.issuer, 'tele-meet');
+        assert.equal(every('1').hisTelemed?.everyMs, 60_000);
+        assert.equal(every(' ').hisTelemed?.everyMs, 300_000);
+        for (const minutes of [ '0', '0.5', '1.5', '-1', 'five', '1441' ]) {
+            assert.throws(() => every(minutes),
+                /COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES must be a whole number/u, minutes);
+        }
+        const withSecret = (secret: string) => () => loadConfig(env({ ...telemed, COORDINATOR_HIS_SECRET: secret }));
+
+        assert.throws(withSecret(''), /COORDINATOR_HIS_SECRET must be set/u);
+        assert.throws(withSecret('short'), /at least 32 characters/u);
+        assert.throws(() => loadConfig(env({ ...telemed, COORDINATOR_HIS_TELEMED_URL: 'his-bridge/a.php' })),
+            /COORDINATOR_HIS_TELEMED_URL must be an absolute URL/u);
+        assert.throws(() => loadConfig(env({ ...telemed, COORDINATOR_HIS_TELEMED_URL: 'ftp://his-bridge/a.php' })),
+            /COORDINATOR_HIS_TELEMED_URL must be an http or https URL/u);
+    });
+
     it('refuse the HIS database settings that policy no longer allows (ADR 0023)', () => {
         assert.throws(() => loadConfig(env({ COORDINATOR_HIS_HOST: 'his.internal' })), /COORDINATOR_HIS_HOST is no longer read/u);
         assert.equal(loadConfig(env({ COORDINATOR_HIS_HOST: ' ' })).his, undefined);

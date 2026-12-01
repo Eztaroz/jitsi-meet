@@ -106,6 +106,14 @@ _Avoid_: Visit ID, encounter ID
 A patient's booking with a doctor at a clinic on a day, in the HIS. With the HN, its day, clinic code and doctor code identify it. A patient who waits in their own room with an appointment today gets that appointment's encounter without a coordinator starting it (ADR 0019).
 _Avoid_: Booking, slot
 
+**Telemed appointment**:
+An appointment at one of the service's own clinics, which the HIS knows by its clinic code. The HIS does not mark an appointment as telemed: an appointment at any other clinic is not one, even when the patient joins their own room with it.
+_Avoid_: Video appointment, online appointment
+
+**Outstanding appointment**:
+A telemed appointment of today whose patient has no encounter at its clinic yet that day, whether or not the patient has joined their own room. An encounter at that clinic serves it however it started: from the appointment, or by a coordinator's hand. Once that encounter starts the appointment is no longer outstanding, even while the patient still waits in a queue. The day is not over, so it is not a missed appointment.
+_Avoid_: Pending appointment, missed appointment, no-show
+
 **Center**:
 A part of the hospital with its own staff, stations and coordinators, holding several clinics.
 _Avoid_: Department, unit, site

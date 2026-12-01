@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import type { IAuditEntry } from './audit.ts';
+import type { ITelemedAppointment } from './his.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import type { IBypassDay } from './nhso.ts';
 import { DEFAULT_PATHWAY_ID } from './pathways.ts';
@@ -119,6 +120,52 @@ function readQuestionnaires(json: string): ISentQuestionnaire[] {
     }));
 }
 
+/** The copy of a day's telemed appointments, as the HIS was last read (ADR 0026). */
+export interface ITelemedDay {
+
+    /** In the order they were read: the earliest first, those without a time last. */
+    appointments: ITelemedAppointment[];
+
+    /** Whether the last read of the day failed. */
+    failed: boolean;
+
+    /** When the day was last read successfully; unset when it never was. */
+    readAt?: Date;
+}
+
+/** A row of the `telemed_appointments` table, as either database returns it. */
+export interface ITelemedAppointmentRow {
+    clinic_code: string; doctor_code: number; hn: string; name: string; time: string | null;
+}
+
+/** A row of the `telemed_reads` table, as either database returns it. */
+export interface ITelemedReadRow {
+    failed: number; read_at: string | null;
+}
+
+/**
+ * Puts a day's copy together from its rows.
+ *
+ * @param {ITelemedAppointmentRow[]} rows - The day's appointments, in order.
+ * @param {ITelemedReadRow|undefined} read - What is kept about its reading.
+ * @returns {ITelemedDay}
+ */
+export function telemedDayOfRows(rows: ITelemedAppointmentRow[], read?: ITelemedReadRow): ITelemedDay {
+    return {
+        appointments: rows.map(r => {
+            return {
+                clinicCode: r.clinic_code,
+                doctorCode: Number(r.doctor_code),
+                hn: r.hn,
+                name: r.name,
+                ...r.time ? { time: r.time } : {}
+            };
+        }),
+        failed: Boolean(read?.failed),
+        ...read?.read_at ? { readAt: new Date(read.read_at) } : {}
+    };
+}
+
 /** What the coordinator service keeps its state in: SQLite (`Store`) or MariaDB (`MariaDbStore`). Every call is synchronous. */
 export interface IStore {
 
@@ -190,6 +237,13 @@ export interface IStore {
     /** Reads every coordinator account, by staff id. */
     coordinatorAccounts: () => ICoordinatorAccount[];
 
+    /**
+     * Deletes the telemed appointments of every day before a day, with what is kept about their reading (ADR 0026).
+     *
+     * @returns {number} How many appointments.
+     */
+    deleteTelemedDaysBefore: (day: string) => number;
+
     /** Whether this instance holds the active place now. Throws when that cannot be told. */
     holdsActive: () => boolean;
 
@@ -201,6 +255,9 @@ export interface IStore {
 
     /** Notes that a coordinator signed in, with the name AuthMedPSU gave, if it gave one. */
     noteCoordinatorSignIn: (staffId: string, name: string | undefined, at: Date) => void;
+
+    /** Notes that the last read of a day's telemed appointments failed; the copy of the day stays. */
+    noteTelemedReadFailed: (day: string) => void;
 
     /** Reads where each patient's own room is, by verified identity id. */
     patientRooms: () => Record<string, string>;
@@ -216,6 +273,9 @@ export interface IStore {
      */
     removeCoordinatorAccount: (staffId: string) => boolean;
 
+    /** Replaces the copy of a day's telemed appointments with what was read, all of it or none (ADR 0026). */
+    replaceTelemedDay: (day: string, appointments: ITelemedAppointment[], readAt: Date) => void;
+
     /** Reads the station of each staff member, by verified identity id. */
     staffStations: () => Record<string, string>;
 
@@ -224,6 +284,9 @@ export interface IStore {
 
     /** Deletes what is older than a time, and says how many of each. */
     sweep: (cutoff: Date) => ISweepResult;
+
+    /** Reads the copy of a day's telemed appointments, empty when it was never read. */
+    telemedDay: (day: string) => ITelemedDay;
 
     /** Marks the patients' own rooms as seen now. */
     touchPatientRooms: (seen: Record<string, string>) => void;
@@ -386,6 +449,9 @@ export class Store implements IStore {
     constructor(dir: string) {
         mkdirSync(dir, { recursive: true });
         this._db = new DatabaseSync(join(dir, 'coordinator.sqlite'));
+
+        // Overwrites what is deleted, so that a patient's name does not stay in the file's free pages (ADR 0026).
+        this._db.exec('PRAGMA secure_delete = ON');
         this._db.exec(`CREATE TABLE IF NOT EXISTS encounters (
             id TEXT PRIMARY KEY,
             hn TEXT NOT NULL,
@@ -429,6 +495,23 @@ export class Store implements IStore {
             day TEXT PRIMARY KEY,
             declared_at TEXT NOT NULL,
             record TEXT NOT NULL
+        )`);
+
+        // The day's telemed appointments, with patients' names: only today's are kept (ADR 0026).
+        this._db.exec(`CREATE TABLE IF NOT EXISTS telemed_appointments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            day TEXT NOT NULL,
+            hn TEXT NOT NULL,
+            name TEXT NOT NULL,
+            time TEXT,
+            clinic_code TEXT NOT NULL,
+            doctor_code INTEGER NOT NULL
+        )`);
+        this._db.exec('CREATE INDEX IF NOT EXISTS telemed_appointments_day ON telemed_appointments (day)');
+        this._db.exec(`CREATE TABLE IF NOT EXISTS telemed_reads (
+            day TEXT PRIMARY KEY,
+            read_at TEXT,
+            failed INTEGER NOT NULL
         )`);
 
         // Never swept: an account lasts until it is removed (ADR 0022).
@@ -866,6 +949,70 @@ export class Store implements IStore {
             staffStations: Number(this._db.prepare('DELETE FROM staff_stations WHERE updated_at < ?').run(at).changes),
             surveys: Number(this._db.prepare('DELETE FROM surveys WHERE submitted_at < ?').run(at).changes)
         };
+    }
+
+    /**
+     * Replaces the copy of a day's telemed appointments.
+     *
+     * @param {string} day - The day, as `YYYY-MM-DD`.
+     * @param {ITelemedAppointment[]} appointments - What was read, in order.
+     * @param {Date} readAt - When.
+     * @returns {void}
+     */
+    replaceTelemedDay(day: string, appointments: ITelemedAppointment[], readAt: Date): void {
+        const insert = this._db.prepare('INSERT INTO telemed_appointments '
+            + '(day, hn, name, time, clinic_code, doctor_code) VALUES (?, ?, ?, ?, ?, ?)');
+
+        this._db.exec('BEGIN');
+        try {
+            this._db.prepare('DELETE FROM telemed_appointments WHERE day = ?').run(day);
+            for (const a of appointments) {
+                insert.run(day, a.hn, a.name, a.time ?? null, a.clinicCode, a.doctorCode);
+            }
+            this._db.prepare('INSERT OR REPLACE INTO telemed_reads (day, read_at, failed) VALUES (?, ?, 0)')
+                .run(day, readAt.toISOString());
+            this._db.exec('COMMIT');
+        } catch (error) {
+            this._db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+
+    /**
+     * Notes that the last read of a day failed.
+     *
+     * @param {string} day - The day.
+     * @returns {void}
+     */
+    noteTelemedReadFailed(day: string): void {
+        this._db.prepare('INSERT INTO telemed_reads (day, read_at, failed) VALUES (?, NULL, 1) '
+            + 'ON CONFLICT (day) DO UPDATE SET failed = 1').run(day);
+    }
+
+    /**
+     * Reads the copy of a day.
+     *
+     * @param {string} day - The day.
+     * @returns {ITelemedDay}
+     */
+    telemedDay(day: string): ITelemedDay {
+        const rows = this._db.prepare('SELECT * FROM telemed_appointments WHERE day = ? ORDER BY id').all(day);
+        const read = this._db.prepare('SELECT * FROM telemed_reads WHERE day = ?').get(day);
+
+        return telemedDayOfRows(rows as unknown as ITelemedAppointmentRow[],
+            read as unknown as ITelemedReadRow | undefined);
+    }
+
+    /**
+     * Deletes every day before a day.
+     *
+     * @param {string} day - The first day to keep.
+     * @returns {number} How many appointments.
+     */
+    deleteTelemedDaysBefore(day: string): number {
+        this._db.prepare('DELETE FROM telemed_reads WHERE day < ?').run(day);
+
+        return Number(this._db.prepare('DELETE FROM telemed_appointments WHERE day < ?').run(day).changes);
     }
 
     /**

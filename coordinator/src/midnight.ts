@@ -45,6 +45,18 @@ export function nextMidnight(now: Date, timeZone = 'UTC'): Date {
 }
 
 /**
+ * Returns the midnight at which the day of a moment began in a time zone.
+ *
+ * @param {Date} now - The moment.
+ * @param {string} timeZone - An IANA time zone; UTC by default.
+ * @returns {Date}
+ */
+export function lastMidnight(now: Date, timeZone = 'UTC'): Date {
+    // The midnight after a day and a half before the day's end, even across a change of clocks.
+    return nextMidnight(new Date(nextMidnight(now, timeZone).getTime() - 36 * 3600_000), timeZone);
+}
+
+/**
  * Returns the day of a moment in a time zone.
  *
  * @param {Date} now - The moment.

@@ -3,7 +3,7 @@
  * from midnight to midnight in the deployment's time zone, as an NHSO bypass day does. An encounter the midnight close
  * ended was not finished: it is not done, and the stretch the close ended is not a wait.
  */
-import { nextMidnight } from './midnight.ts';
+import { lastMidnight, nextMidnight } from './midnight.ts';
 import { DONE } from './pathways.ts';
 import type { IEncounter } from './rules.ts';
 
@@ -54,9 +54,7 @@ export function todayFigures(encounters: readonly IEncounter[], { clinic, now, s
     timeZone: string;
 }): ITodayFigures {
     const end = nextMidnight(now, timeZone).getTime();
-
-    // The midnight after a day and a half before the day's end: the day's start, even across a change of clocks.
-    const start = nextMidnight(new Date(end - 36 * 3600_000), timeZone).getTime();
+    const start = lastMidnight(now, timeZone).getTime();
     const isToday = (at: Date) => at.getTime() >= start && at.getTime() < end;
 
     const hourFormat = new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23', timeZone });

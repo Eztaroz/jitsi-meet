@@ -304,7 +304,11 @@ services:
             # With COORDINATOR_HIS_URL set in .env, a patient waiting with an appointment today gets their encounter by
             # itself, from the appointments script on a host allowed to read the HIS (ADR 0019, ADR 0023). Empty,
             # encounters start from the screen.
+            # With COORDINATOR_HIS_TELEMED_URL set, the day's telemed appointments are read and kept for the day
+            # (ADR 0026), with the same secret and issuer.
+            COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES: ${COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES:-5}
             COORDINATOR_HIS_SECRET: ${COORDINATOR_HIS_SECRET:-}
+            COORDINATOR_HIS_TELEMED_URL: ${COORDINATOR_HIS_TELEMED_URL:-}
             COORDINATOR_HIS_TOKEN_ISSUER: ${COORDINATOR_HIS_TOKEN_ISSUER:-telemed-coordinator}
             COORDINATOR_HIS_URL: ${COORDINATOR_HIS_URL:-}
             COORDINATOR_ISSUER_KEYS: /etc/coordinator/issuer-keys

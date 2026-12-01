@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -74,6 +74,28 @@ describe('a SQLite database made by an older release', () => {
         } finally {
             store.close();
         }
+    });
+});
+
+describe('a SQLite file', () => {
+    // Every HN and name here is made up.
+    it('keeps nothing of a telemed appointment deleted from it, in its free pages either (ADR 0026)', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'store-'));
+        const store = new Store(dir);
+        const appointment = (name: string) => ({ clinicCode: 'GYN', doctorCode: 205, hn: '9000001', name });
+        const holds = (name: string) =>
+            readdirSync(dir).some(file => readFileSync(join(dir, file)).includes(name));
+
+        store.replaceTelemedDay('2030-01-01', [ appointment('Replaced Patient') ], T0);
+        assert.ok(holds('Replaced Patient'));
+
+        store.replaceTelemedDay('2030-01-01', [ appointment('Swept Patient') ], T0);
+        assert.ok(!holds('Replaced Patient'));
+
+        store.deleteTelemedDaysBefore('2030-01-02');
+        store.close();
+
+        assert.ok(!holds('Swept Patient'));
     });
 });
 
@@ -391,6 +413,82 @@ for (const backend of databases) {
 
             assert.equal(store.sweep(new Date(now.getTime() - 90 * DAY)).bypassDays, 1);
             assert.deepEqual(store.bypassDays('2030-01-01', '2030-12-31').map(d => d.day), [ '2030-05-22' ]);
+        });
+    });
+
+    describe(`the day's telemed appointments (${backend.name})`, () => {
+        // Every HN and name here is made up.
+        const timed = { clinicCode: 'GYN', doctorCode: 205, hn: '9000001', name: 'ผู้ป่วย ทดสอบ', time: '09:30' };
+        const untimed = { clinicCode: 'MED', doctorCode: 7, hn: '9000002', name: '' };
+        const read = new Date('2030-01-02T01:00:00Z');
+        const again = new Date('2030-01-02T01:05:00Z');
+
+        it('has nothing, and no read, for a day never read', async () => {
+            const open = await fresh();
+
+            assert.deepEqual(open().telemedDay('2030-01-02'), { appointments: [], failed: false });
+        });
+
+        it('keeps a day\'s appointments in their order, with when they were read, across a restart', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.replaceTelemedDay('2030-01-02', [ timed, untimed ], read);
+            store.close();
+
+            assert.deepEqual(open().telemedDay('2030-01-02'),
+                { appointments: [ timed, untimed ], failed: false, readAt: read });
+        });
+
+        it('replaces a day wholesale at the next read, and leaves other days alone', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.replaceTelemedDay('2030-01-01', [ timed ], read);
+            store.replaceTelemedDay('2030-01-02', [ timed, untimed ], read);
+            store.replaceTelemedDay('2030-01-02', [ untimed ], again);
+
+            assert.deepEqual(store.telemedDay('2030-01-02'),
+                { appointments: [ untimed ], failed: false, readAt: again });
+            assert.deepEqual(store.telemedDay('2030-01-01').appointments, [ timed ]);
+        });
+
+        it('keeps the copy and when it was read after a failed read, until one succeeds', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.replaceTelemedDay('2030-01-02', [ timed ], read);
+            store.noteTelemedReadFailed('2030-01-02');
+
+            assert.deepEqual(store.telemedDay('2030-01-02'), { appointments: [ timed ], failed: true, readAt: read });
+
+            store.replaceTelemedDay('2030-01-02', [], again);
+
+            assert.deepEqual(store.telemedDay('2030-01-02'), { appointments: [], failed: false, readAt: again });
+        });
+
+        it('records a failure of a day that was never read', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.noteTelemedReadFailed('2030-01-02');
+            store.noteTelemedReadFailed('2030-01-02');
+
+            assert.deepEqual(store.telemedDay('2030-01-02'), { appointments: [], failed: true });
+        });
+
+        it('deletes every day before a day, names and read status alike', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.replaceTelemedDay('2029-12-31', [ timed, untimed ], read);
+            store.noteTelemedReadFailed('2030-01-01');
+            store.replaceTelemedDay('2030-01-02', [ timed ], read);
+
+            assert.equal(store.deleteTelemedDaysBefore('2030-01-02'), 2);
+            assert.deepEqual(store.telemedDay('2029-12-31'), { appointments: [], failed: false });
+            assert.deepEqual(store.telemedDay('2030-01-01'), { appointments: [], failed: false });
+            assert.deepEqual(store.telemedDay('2030-01-02').appointments, [ timed ]);
         });
     });
 

@@ -57,6 +57,13 @@
                     <strong id="stat-waiting">0</strong>
                     <span class="stat-label">รอคิว</span>
                 </div>
+                <!-- Today's outstanding telemed appointments (ADR 0026), shown only while the service reads them. -->
+                <button id="stat-appt" type="button" class="stat" data-tone="appt" aria-haspopup="dialog" aria-expanded="false" aria-controls="appts" hidden>
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-calendar"/></svg>
+                    <strong id="stat-outstanding">–</strong>
+                    <span class="stat-label">นัดรอรับบริการ</span>
+                    <span class="stat-stale" role="img" aria-label="อ่าน HIS ไม่ได้" hidden><svg class="i" aria-hidden="true" focusable="false"><use href="#i-alert"/></svg></span>
+                </button>
                 <div class="stat" data-tone="accent">
                     <svg class="i" aria-hidden="true" focusable="false"><use href="#i-stethoscope"/></svg>
                     <strong id="stat-active">0</strong>
@@ -233,6 +240,37 @@
         <!-- The open encounter's panel, drawn here by the script: a sheet over the board, with a scrim behind it. -->
         <div id="detail" hidden>
             <div id="scrim"></div>
+        </div>
+
+        <!--
+            Today's telemed appointments (ADR 0026), opened from the header's figure: a timeline by hour in a popup over
+            the board, which opens under the header. The script lists them while it is open.
+        -->
+        <div id="appts" hidden>
+            <div id="appts-scrim"></div>
+            <section id="appts-panel" class="panel" role="dialog" aria-labelledby="appts-title">
+                <div class="ap-head">
+                    <h2>
+                        <svg class="i" aria-hidden="true" focusable="false"><use href="#i-calendar"/></svg>
+                        <span id="appts-title">นัด telemed วันนี้</span>
+                        <span id="appts-count" class="count" hidden></span>
+                    </h2>
+                    <p id="appts-note" role="status">
+                        <svg class="i" aria-hidden="true" focusable="false"><use id="appts-note-icon" href="#i-info"/></svg>
+                        <span id="appts-note-text"></span>
+                    </p>
+                    <button id="appts-close" type="button" class="secondary">ปิด</button>
+                </div>
+                <div class="ap-legend" role="group" aria-label="สีของสถานะ">
+                    <span class="ap-chip" data-state="absent"><i class="ap-dot"></i><span>ยังไม่เข้าห้อง</span></span>
+                    <span class="ap-chip" data-state="in_room"><i class="ap-dot"></i><span>อยู่ในห้อง ยังไม่เริ่ม</span></span>
+                    <span class="ap-chip" data-state="serving"><i class="ap-dot"></i><span>ระหว่างบริการ</span></span>
+                    <span class="ap-chip" data-state="done"><i class="ap-dot"></i><span>เสร็จแล้ว</span></span>
+                </div>
+                <div id="appts-hours"></div>
+                <p id="appts-none" class="empty" hidden>วันนี้ไม่มีนัด telemed</p>
+                <p class="ap-tip">ชี้ที่นัดเพื่อดูรายละเอียด · กดนัดที่ผู้ป่วยมีการ์ดบนกระดานเพื่อไปที่การ์ด</p>
+            </section>
         </div>
 
         <div id="notice" role="status" hidden>

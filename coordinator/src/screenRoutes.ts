@@ -12,9 +12,11 @@ import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import { ProsodyUnavailableError } from './prosody.ts';
 import { describeSent } from './questionnaires.ts';
+import type { IRoom } from './rooms.ts';
 import { type ICoordinator, type ICoordinatorAuth, SignInError, verifyCoordinator } from './screenAuth.ts';
 import { isSessionToken, signSession, verifySession } from './screenSession.ts';
 import type { IStore } from './store.ts';
+import { type ITelemedState, telemedFigures } from './telemed.ts';
 import { todayFigures } from './today.ts';
 
 /** The files of the coordinator screen, read once. */
@@ -87,6 +89,53 @@ function screenEntry<T extends { encounterId: string; }>(service: CoordinatorSer
  */
 function screenRoom<T extends { name: string; }>(service: CoordinatorService, room: T) {
     return { ...room, unqueuedSeconds: service.unqueuedSeconds(room.name) };
+}
+
+/**
+ * Returns what the screen's state says of today's telemed appointments (ADR 0026): each clinic's figures and how fresh
+ * they are. The state is asked for every few seconds, so it names no patient.
+ *
+ * @param {CoordinatorService} service - The coordinator service.
+ * @param {IRoom[]} rooms - The rooms now.
+ * @returns {Object|undefined} Nothing when the appointments are not read.
+ */
+function screenTelemed(service: CoordinatorService, rooms: IRoom[]) {
+    const today = service.telemedToday(rooms);
+
+    return today && {
+        clinics: telemedFigures(today.appointments, service.clinics()),
+        failed: today.failed,
+        readAt: today.readAt
+    };
+}
+
+/** What the list gives of each telemed appointment, which names a patient: nothing else of it is sent. */
+const LISTED_FIELDS = [
+    'card', 'clinic', 'doctorCode', 'hn', 'lateMinutes', 'name', 'stage', 'status', 'time'
+] as const satisfies readonly (keyof ITelemedState)[];
+
+/**
+ * Returns the list the screen's popup shows of today's telemed appointments (ADR 0026), each with whose it is. The
+ * screen asks for it only while the popup is open.
+ *
+ * @param {CoordinatorService} service - The coordinator service.
+ * @param {IRoom[]} rooms - The rooms now.
+ * @param {string} [clinic] - The clinic followed; every clinic without it.
+ * @returns {Object|undefined} Nothing when the appointments are not read.
+ */
+function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?: string) {
+    const today = service.telemedToday(rooms);
+
+    return today && {
+        appointments: today.appointments
+            .filter(a => !clinic || a.clinic === clinic)
+            .map(a => Object.fromEntries(LISTED_FIELDS.map(field => [ field, a[field] ]))),
+        // How long, rather than when: the desk's clock may be wrong.
+        endsInMs: today.endsAt.getTime() - Date.now(),
+        everyMinutes: service.telemedEveryMinutes(),
+        failed: today.failed,
+        readAt: today.readAt
+    };
 }
 
 /** How coordinators sign in through AuthMedPSU (ADR 0022). */
@@ -406,8 +455,20 @@ export function createScreenRoutes({ act, screen, service, sso }: {
                     videoCatalogue: service.videoCatalogue().map(({ id, title }) => ({ id, title })),
                     videos: service.playingVideos(),
                     stages: service.stages().map(({ id, name }) => ({ id, name })),
-                    teams: service.teams(rooms)
+                    teams: service.teams(rooms),
+                    telemed: screenTelemed(service, rooms)
                 });
+
+                return;
+            }
+            if (route === '/telemed' && req.method === 'GET') {
+                const list = screenTelemedList(service, await service.rooms(),
+                    searchParams.get('clinic') || undefined);
+
+                if (!list) {
+                    throw new HttpError(404, 'not found');
+                }
+                send(res, 200, list);
 
                 return;
             }
