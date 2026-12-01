@@ -9,7 +9,7 @@
 #   REGISTRY_AUTH     base64 of "user:password" for REGISTRY, Protected + Masked  (required to build)
 #   DOCKERHUB_AUTH    base64 of "user:password" for Docker Hub, against pull limits (optional)
 #   PORTAINER_WEBHOOK the full webhook URL of the test stack (optional: without it the deploy jobs are skipped)
-#   PRODUCTION_*      production's Portainer, stack and health checks: see the night deployment's section below
+#   PRODUCTION_*      production's webhook and health checks: see the night deployment's section below
 #
 # A push to master builds and pushes every image; it does not redeploy. The test stack runs every service, the central
 # ones too, so it is redeployed only in the night window: a cron job calls this project's pipeline trigger at 22:00 with
@@ -145,10 +145,12 @@ image-web:
 #   deploy-stack         the test stack (it follows :latest): redeploy, then every health check, each reported
 #   central-promote      moves the :production tag of the coordinator, prosody, web and front images to this commit's build,
 #                        after writing down the build it pointed at (artifact central-previous.env)
-#   central-verify       redeploys the production central stack and waits for every health check, 2 minutes at most
+#   central-verify       redeploys the production central stack through its webhook and waits for every health check,
+#                        2 minutes at most, the coordinator service reporting this commit's build among them (ADR 0025)
 #   central-rollback-*   only when something failed: moves :production back to the previous build and redeploys it
 # A failed job stops the pipeline: the later stages do not run, apart from the rollback. Production jobs do nothing without
-# PRODUCTION_PORTAINER_URL or PRODUCTION_WEBHOOK. The scripts are in deploy/production/scripts/ci/ and are tested by
+# PRODUCTION_WEBHOOK. Without COORDINATOR_URL (no worker VMs) the recorder bot and the video player are in the central
+# stack, and their production tag moves with the central images' (CENTRAL_IMAGES in deploy/production/scripts/ci/lib.sh). The scripts are in deploy/production/scripts/ci/ and are tested by
 # deploy/production/scripts/test/run-tests.sh against local fake servers.
 #
 # Variables of the health checks, for each of TEST_ and PRODUCTION_ (Settings > CI/CD > Variables; internal names go there):
@@ -157,13 +159,9 @@ image-web:
 #   <P>_JICOFO_HEALTH_URL   http://<host's internal address>:8888/about/health
 #   <P>_JVB_HEALTH_URL      http://<host's internal address>:8080/about/health
 #   <P>_INSECURE            1 when the certificate is self-signed
-# and how each stack is redeployed, one of:
-#   <P>_PORTAINER_URL       Portainer's API (ADR 0021), for Portainer CE, which has no stack webhook: https://<host>:9443,
-#   <P>_PORTAINER_TOKEN     with the access token of a Portainer user who can update this stack only (Protected + Masked),
-#   <P>_STACK_ID            the stack's id, <P>_PORTAINER_INSECURE=1 for a self-signed certificate, and optionally
-#   <P>_IMAGE_TAG           the tag the stack must follow (production's is `production` unless set); or
+# and how each stack is redeployed, through its Portainer webhook with "re-pull images" (ADR 0025):
 #   PRODUCTION_WEBHOOK      the webhook of the production central stack (Protected + Masked); the test stack's is PORTAINER_WEBHOOK.
-# The API wins when both are set. The redeploy jobs run in node:24-bookworm, which has node (the API) and curl (the checks).
+# The redeploy jobs run in node:24-bookworm, which has curl (the webhook and the checks).
 .central-only: &central-only
   before_script:
     - |
@@ -228,7 +226,8 @@ central-verify:
   <<: [ *redeploy, *central-only ]
   stage: verify
   script:
-    - REDEPLOY_SETTLE=20 sh deploy/production/scripts/ci/redeploy-central.sh PRODUCTION
+    # The coordinator service must report this commit's build: a stack pinned to another commit would pass every other check.
+    - EXPECT_BUILD=$(echo "$CI_COMMIT_SHA" | cut -c1-8) REDEPLOY_SETTLE=20 sh deploy/production/scripts/ci/redeploy-central.sh PRODUCTION
   dependencies: []
   only:
     - triggers

@@ -5,7 +5,10 @@
 #   the coordinator service: its health check passes and it holds the database lock (active, not standby);
 #   the web server and the front web server: the page and its configuration are served, not the maintenance page
 #       (the front web server marks that page with the header X-Maintenance);
-#   Prosody, Jicofo, the videobridge: their own health checks pass, and the coordinator service can still list the open rooms.
+#   Prosody, Jicofo, the videobridge: their own health checks pass, and the coordinator service can still list the open rooms;
+#   with EXPECT_BUILD set, the coordinator service runs that build: a stack pinned to another commit, or one Portainer did
+#       not redeploy, would pass every other check without deploying anything (ADR 0025). The stack's images share one
+#       tag, so the coordinator's build stands for all of them.
 # Variables, all prefixed with <PREFIX>_ (TEST or PRODUCTION):
 #   URL                   the public address, https://<host>
 #   COORDINATOR_SECRET    the bearer secret of the coordinator service's API
@@ -69,6 +72,14 @@ attempt() {
             result "coordinator holds the lock" ok "active"
         else
             result "coordinator holds the lock" FAIL "not active (standby, or no answer)"
+        fi
+        if [ -n "${EXPECT_BUILD:-}" ]; then
+            running=$(sed -n 's/.*"build": *"\([^"]*\)".*/\1/p' "$body")
+            if [ "$status" = 200 ] && [ "$running" = "$EXPECT_BUILD" ]; then
+                result "coordinator build" ok "$running"
+            else
+                result "coordinator build" FAIL "runs ${running:-no known build}, not $EXPECT_BUILD: is the stack's IMAGE_TAG production?"
+            fi
         fi
         status=$(get "$base/coordinator/rooms" "$secret")
         if [ "$status" = 200 ]; then

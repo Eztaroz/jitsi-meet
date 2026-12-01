@@ -115,42 +115,25 @@ run "$ci/redeploy-central.sh" TEST
 check "an unhealthy redeploy fails" "$code" 1
 check "the webhook was still called once" "$(hooks)" 1
 
-echo "== redeploying one stack through Portainer's API (ADR 0021)"
 start_stack
-export TEST_PORTAINER_TOKEN=test-token TEST_STACK_ID=1
-TEST_WEBHOOK= TEST_PORTAINER_URL=$TEST_URL run "$ci/redeploy-central.sh" TEST
-check "a healthy redeploy through the API passes" "$code" 0
-check "it updated the stack once" "$(hooks)" 1
-contains "it says the stack was redeployed" "$out" "Stack 1 redeployed"
+TEST_WEBHOOK="http://127.0.0.1:$port/no-such-hook" run "$ci/redeploy-central.sh" TEST
+check "a webhook Portainer does not know fails" "$code" 1
+contains "and says the webhook is gone" "$out" "knows no such webhook"
 
-start_stack
-TEST_PORTAINER_URL=$TEST_URL run "$ci/redeploy-central.sh" TEST
-check "with a webhook set too, the API is used" "$code" 0
-check "and the stack updated once" "$(hooks)" 1
+echo "== the build the stack runs (ADR 0025)"
+start_stack BUILD=11111111 HOOK_BUILD=abcdef01
+EXPECT_BUILD=abcdef01 run "$ci/redeploy-central.sh" TEST
+check "a stack that runs the new build once redeployed passes" "$code" 0
+contains "reports: coordinator build" "$out" "ok.*coordinator build.*abcdef01"
 
-start_stack
-NIGHT_WINDOW_UTC_HOUR=3 TEST_PORTAINER_URL=$TEST_URL run "$ci/redeploy-central.sh" TEST
-check "through the API, outside the window nothing is redeployed" "$code" 1
-check "the stack was not updated" "$(hooks)" 0
+start_stack BUILD=5053bfb0
+EXPECT_BUILD=abcdef01 run "$ci/redeploy-central.sh" TEST
+check "a stack still on another build fails (pinned, or not redeployed)" "$code" 1
+contains "and says which build it runs" "$out" "FAIL.*coordinator build.*runs 5053bfb0, not abcdef01"
 
-TEST_PORTAINER_URL=$TEST_URL TEST_PORTAINER_TOKEN=wrong run "$ci/redeploy-central.sh" TEST
-check "a wrong Portainer token fails" "$code" 1
-contains "and says Portainer refused" "$out" "HTTP 401"
-
-TEST_PORTAINER_URL=$TEST_URL TEST_STACK_ID= run "$ci/redeploy-central.sh" TEST
-check "a missing stack id fails" "$code" 1
-contains "says what is missing" "$out" "TEST_STACK_ID is empty"
-
-start_stack STACK_IMAGE_TAG=5053bfb0
-TEST_PORTAINER_URL=$TEST_URL TEST_IMAGE_TAG=production run "$ci/redeploy-central.sh" TEST
-check "a stack pinned to a commit is refused" "$code" 1
-check "and not updated" "$(hooks)" 0
-contains "it says the stack is pinned" "$out" "is pinned"
-
-start_stack BROKEN=jvb
-TEST_PORTAINER_URL=$TEST_URL run "$ci/redeploy-central.sh" TEST
-check "an unhealthy redeploy through the API fails" "$code" 1
-unset TEST_PORTAINER_TOKEN TEST_STACK_ID
+start_stack BUILD=5053bfb0
+run "$ci/central-health.sh" TEST
+check "without EXPECT_BUILD the build is not checked (the rollback, the test stack)" "$code" 0
 
 echo "== moving the production tag"
 export FAKE_REGISTRY="$work/registry" CRANE="$here/fake-crane.sh" IMAGE_PREFIX=registry.test/tele PREVIOUS_FILE="$work/previous.env"
@@ -158,7 +141,7 @@ export CI_COMMIT_SHA=abcdef0123456789 PRODUCTION_WEBHOOK=http://unused
 reset_registry() {
     rm -rf "$FAKE_REGISTRY" "$PREVIOUS_FILE"
     mkdir -p "$FAKE_REGISTRY/tags"
-    for image in coordinator prosody web front; do
+    for image in coordinator prosody web front recorder-bot video-player; do
         echo "sha256:old-$image" > "$FAKE_REGISTRY/tags/registry.test_tele_$image""_production"
         echo "sha256:new-$image" > "$FAKE_REGISTRY/tags/registry.test_tele_$image""_abcdef01"
     done
@@ -168,9 +151,15 @@ production() { cat "$FAKE_REGISTRY/tags/registry.test_tele_$1_production"; }
 reset_registry
 run "$ci/promote-central.sh"
 check "promote passes in the window" "$code" 0
-for image in coordinator prosody web front; do
+for image in coordinator prosody web front recorder-bot video-player; do
     check "$image production moved to the build" "$(production $image)" "sha256:new-$image"
 done
+
+reset_registry
+COORDINATOR_URL=http://unused run "$ci/promote-central.sh"
+check "with worker VMs (COORDINATOR_URL), promote passes" "$code" 0
+check "coordinator production moved to the build" "$(production coordinator)" "sha256:new-coordinator"
+check "the recorder bot's production is the workers' deployment's, left as it is" "$(production recorder-bot)" "sha256:old-recorder-bot"
 contains "the previous build is remembered" "$(cat "$PREVIOUS_FILE")" "PREVIOUS_coordinator=sha256:old-coordinator"
 
 reset_registry
@@ -189,10 +178,6 @@ PRODUCTION_WEBHOOK= run "$ci/promote-central.sh"
 check "without a production webhook promote is skipped" "$code" 0
 check "and moves nothing" "$(production coordinator)" "sha256:old-coordinator"
 
-reset_registry
-PRODUCTION_WEBHOOK= PRODUCTION_PORTAINER_URL=http://unused run "$ci/promote-central.sh"
-check "with production's Portainer API and no webhook, promote moves the tags" "$code" 0
-check "coordinator production moved to the build" "$(production coordinator)" "sha256:new-coordinator"
 
 echo "== rolling back"
 reset_registry
@@ -202,7 +187,7 @@ check "with nothing promoted, rollback does nothing" "$code" 0
 run "$ci/promote-central.sh"
 run "$ci/rollback-central.sh"
 check "rollback passes" "$code" 0
-for image in coordinator prosody web front; do
+for image in coordinator prosody web front recorder-bot video-player; do
     check "$image production is back on the previous build" "$(production $image)" "sha256:old-$image"
 done
 NIGHT_WINDOW_UTC_HOUR=3 run "$ci/rollback-central.sh"
