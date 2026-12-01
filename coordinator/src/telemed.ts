@@ -18,8 +18,17 @@ const LATE_MINUTES = 30;
  */
 export type TelemedStatus = 'absent' | 'done' | 'in_room' | 'serving';
 
+/**
+ * The card of the screen's board that stands for a patient now: their open encounter's card in a queue, or, with no
+ * encounter, the card of their own room among the patients in no queue.
+ */
+export type TelemedCard = { encounterId: string; } | { room: string; };
+
 /** One of today's telemed appointments, with the clinic it is at and where it stands. */
 export interface ITelemedState extends ITelemedAppointment {
+
+    /** The patient's card on the board, if they have one, whatever the status. */
+    card?: TelemedCard;
 
     /** The id of the clinic whose `hisCodes` have the appointment's clinic code. */
     clinic: string;
@@ -109,16 +118,22 @@ export function telemedStates(appointments: readonly ITelemedAppointment[],
     const start = lastMidnight(now, timeZone).getTime();
     const day = localDate(now, timeZone);
     const minutesNow = Math.floor((now.getTime() - start) / 60_000);
-    const present = new Set(rooms
+    const present = new Map(rooms
         .filter(r => r.kind === 'patient' && r.open && r.occupants.some(o => o.role === 'patient'))
-        .map(r => backendSafeRoomName(r.name)));
+        .map(r => [ backendSafeRoomName(r.name), r.name ]));
     const todays = new Map<string, IEncounter[]>();
+    const unfinished = new Map<string, IEncounter[]>();
 
     for (const encounter of encounters) {
-        if (encounter.startedAt.getTime() >= start) {
-            const key = backendSafeRoomName(encounter.hn);
+        const key = backendSafeRoomName(encounter.hn);
 
+        if (encounter.startedAt.getTime() >= start) {
             todays.set(key, [ ...todays.get(key) ?? [], encounter ]);
+        }
+
+        // An encounter still open from an earlier day is in a queue too.
+        if (encounter.stage !== DONE) {
+            unfinished.set(key, [ ...unfinished.get(key) ?? [], encounter ]);
         }
     }
 
@@ -137,7 +152,14 @@ export function telemedStates(appointments: readonly ITelemedAppointment[],
 
         // An encounter started again after one that is done says where the appointment stands now.
         const encounter = serving.find(e => e.stage !== DONE) ?? serving[0];
-        const where = { ...appointment, clinic: clinic.id, inRoom: present.has(patient) };
+        // The queue card to go to is that of the encounter serving the appointment while it is open, else of one at its
+        // clinic, else of any. A patient with no open encounter has a card only while they wait in their room.
+        const open = unfinished.get(patient) ?? [];
+        const queued = open.find(e => e === encounter) ?? open.find(e => e.clinic === clinic.id) ?? open[0];
+        const room = present.get(patient);
+        const card: TelemedCard | undefined = queued ? { encounterId: queued.id }
+            : room === undefined ? undefined : { room };
+        const where = { ...appointment, ...card ? { card } : {}, clinic: clinic.id, inRoom: room !== undefined };
 
         if (encounter) {
             const served = { ...where, encounterId: encounter.id };

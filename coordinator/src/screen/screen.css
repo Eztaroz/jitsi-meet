@@ -173,6 +173,115 @@ button#stat-appt:focus-visible { box-shadow: var(--ring); outline: 0; }
 button#stat-appt[data-stale='true'] { grid-template-columns: auto auto auto; }
 .stat-stale { color: var(--warn); display: inline-flex; grid-column: 3; grid-row: 1 / span 2; }
 
+/* While its popup is open the figure wears its tone, and the rest of the header, which is inert, fades. */
+button#stat-appt[aria-expanded='true'] {
+    background: var(--tone-soft);
+    border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+    box-shadow: var(--shadow-sm);
+}
+button#stat-appt[aria-expanded='true']:focus-visible { box-shadow: var(--ring); }
+button#stat-appt[aria-expanded='true'] > .i { background: var(--tone); color: var(--on-accent); }
+button#stat-appt[aria-expanded='true'] strong, button#stat-appt[aria-expanded='true'] .stat-label { color: var(--tone); }
+/* The header stays above the popup's backdrop, and in view where it would have scrolled away. */
+.topbar[data-popup='true'] { position: sticky; z-index: 41; }
+.topbar [inert] { opacity: .35; }
+
+/*
+ * Today's telemed appointments: a popup over the board, under the header, which scrolls on its own. A row for each hour
+ * with a chip for each appointment, coloured by where it stands, and a line at the current time.
+ */
+#appts {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 72rem);
+    inset: 0;
+    justify-content: center;
+    padding: 0 1rem .8rem;
+    position: fixed;
+    z-index: 40;
+}
+#appts-scrim { background: rgb(13 23 34 / 34%); inset: 0; position: absolute; }
+#appts-panel {
+    align-self: start;
+    box-shadow: var(--shadow-lg);
+    margin-top: .6rem;
+    max-height: calc(100% - .6rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 1.1rem .9rem;
+    position: relative;
+}
+.ap-head {
+    align-items: center;
+    background: var(--surface);
+    display: grid;
+    gap: .4rem .9rem;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: .8rem 0 .6rem;
+    position: sticky;
+    top: 0;
+    z-index: 3;
+}
+.ap-head .count { white-space: nowrap; }
+#appts-note { align-items: center; color: var(--muted); display: flex; font-size: .88rem; gap: .4rem; justify-self: start; margin: 0; }
+#appts-note[data-stale='true'] { background: var(--warn-soft); border-radius: var(--radius-sm); color: var(--warn); font-weight: 600; padding: .4rem .7rem; }
+#appts-close { grid-column: 3; }
+.ap-legend { color: var(--muted); display: flex; flex-wrap: wrap; font-size: .88rem; gap: .3rem .6rem; padding-bottom: .7rem; }
+.ap-hour {
+    border-top: 1px solid var(--line);
+    display: grid;
+    gap: .8rem;
+    grid-template-columns: 4.2rem minmax(0, 1fr);
+    padding: .45rem 0;
+    position: relative;
+}
+.ap-label { font-variant-numeric: tabular-nums; font-weight: 700; padding-top: .2rem; }
+.ap-label small { color: var(--muted); display: block; font-size: .8rem; font-weight: 500; }
+.ap-hour[data-past='true'] .ap-label > span { color: var(--faint); }
+.ap-chips { align-content: flex-start; align-items: center; display: flex; flex-wrap: wrap; gap: .4rem; min-height: 2.6rem; }
+.ap-empty { color: var(--muted); font-size: .85rem; }
+/* The labels and chips lie over the line at the current time, which would else strike them through. */
+.ap-label > *, .ap-chips > * { position: relative; z-index: 1; }
+.ap-label > * { background: var(--surface); }
+.ap-chip {
+    align-items: center;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    display: inline-flex;
+    gap: .4rem;
+    padding: .15rem .65rem .15rem .4rem;
+}
+button.ap-chip { cursor: default; font-weight: 400; max-width: 100%; min-height: 2rem; text-align: left; white-space: normal; }
+button.ap-chip:active { transform: none; }
+button.ap-chip[data-go='true'] { cursor: pointer; }
+button.ap-chip[data-go='true']:hover { border-color: var(--accent); }
+.ap-dot { border-radius: 50%; flex: none; height: .75rem; width: .75rem; }
+.ap-chip[data-state='absent'] .ap-dot { box-shadow: inset 0 0 0 2px var(--line-strong); }
+.ap-chip[data-state='in_room'] .ap-dot { background: var(--tier-warn); }
+.ap-chip[data-state='serving'] .ap-dot { background: var(--accent); }
+.ap-chip[data-state='done'] .ap-dot { background: var(--ok); }
+.ap-time { font-variant-numeric: tabular-nums; font-weight: 700; }
+.ap-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+button.ap-chip[data-late='true'] { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+.ap-late { color: var(--danger); font-size: .85rem; font-weight: 700; white-space: nowrap; }
+button.ap-chip[data-state='done'] { opacity: .5; }
+.ap-now { border-top: 2px solid var(--danger); left: 0; pointer-events: none; position: absolute; right: 0; }
+.ap-now span {
+    background: var(--danger);
+    border-radius: 0 0 6px 6px;
+    color: var(--on-accent);
+    font-size: .78rem;
+    font-weight: 700;
+    padding: 0 .4rem;
+    position: absolute;
+    right: 0;
+    top: 0;
+    white-space: nowrap;
+    z-index: 2;
+}
+.ap-now[data-end='true'] span { border-radius: 6px 6px 0 0; bottom: 0; top: auto; }
+.ap-tip { color: var(--muted); font-size: .85rem; margin: .5rem 0 0; }
+
 /* NHSO: today's bypass state as a chip, which opens the control that declares or cancels it. */
 .nhso { position: relative; }
 #nhso-chip { border-radius: 999px; font-size: .88rem; }
@@ -804,6 +913,8 @@ button.step-pick:hover { background: var(--surface-2); }
 .room[data-open='false'] { background: var(--surface-2); box-shadow: none; }
 .room[data-open='false'] .tile { background: var(--surface-3); color: var(--faint); }
 .room.spotlight { border-color: var(--accent); box-shadow: var(--ring), var(--shadow); }
+/* The card gone to from an appointment of the popup. */
+.ticket.spotlight, .uq-card.spotlight { box-shadow: 0 0 0 2px var(--accent), var(--ring), var(--shadow); }
 .room-head { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 10px 12px; margin-bottom: 6px; }
 /* The badges go below a name they would squeeze. */
 .room-title { display: grid; flex: 1 1 10rem; min-width: 0; }
@@ -1077,6 +1188,14 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     .segmented { display: flex; width: 100%; }
     .segmented button { flex: 1 1 auto; padding-inline: 8px; }
     .move, .occupant > .badge.moving { margin-left: 0; padding-left: 0; }
+    /* The popup keeps to the device's size, even where something on the board makes the page wider than it. */
+    #appts { bottom: auto; grid-template-columns: minmax(0, calc(100vw - 1rem)); height: 100vh; height: 100dvh; justify-content: start; padding-inline: .5rem; padding-bottom: .5rem; }
+    #appts-panel { padding-inline: .7rem; }
+    .ap-head { grid-template-columns: minmax(0, 1fr) auto; }
+    #appts-note { grid-column: 1 / -1; grid-row: 2; }
+    #appts-close { grid-column: 2; grid-row: 1; }
+    .ap-hour { gap: .4rem; grid-template-columns: 3.4rem minmax(0, 1fr); }
+    .ap-tip { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

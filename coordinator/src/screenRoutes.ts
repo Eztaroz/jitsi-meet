@@ -109,6 +109,30 @@ function screenTelemed(service: CoordinatorService, rooms: IRoom[]) {
     };
 }
 
+/**
+ * Returns the list the screen's popup shows of today's telemed appointments (ADR 0026), each with whose it is. The
+ * screen asks for it only while the popup is open.
+ *
+ * @param {CoordinatorService} service - The coordinator service.
+ * @param {IRoom[]} rooms - The rooms now.
+ * @param {string} [clinic] - The clinic followed; every clinic without it.
+ * @returns {Object|undefined} Nothing when the appointments are not read.
+ */
+function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?: string) {
+    const today = service.telemedToday(rooms);
+
+    return today && {
+        appointments: today.appointments
+            .filter(a => !clinic || a.clinic === clinic)
+            .map(({ card, clinic: id, doctorCode, hn, lateMinutes, name, stage, status, time }) => {
+                return { card, clinic: id, doctorCode, hn, lateMinutes, name, stage, status, time };
+            }),
+        everyMinutes: service.telemedEveryMinutes(),
+        failed: today.failed,
+        readAt: today.readAt
+    };
+}
+
 /** How coordinators sign in through AuthMedPSU (ADR 0022). */
 export interface IScreenSso {
 
@@ -429,6 +453,17 @@ export function createScreenRoutes({ act, screen, service, sso }: {
                     teams: service.teams(rooms),
                     telemed: screenTelemed(service, rooms)
                 });
+
+                return;
+            }
+            if (route === '/telemed' && req.method === 'GET') {
+                const list = screenTelemedList(service, await service.rooms(),
+                    searchParams.get('clinic') || undefined);
+
+                if (!list) {
+                    throw new HttpError(404, 'not found');
+                }
+                send(res, 200, list);
 
                 return;
             }
