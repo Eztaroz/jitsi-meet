@@ -449,6 +449,9 @@ export class Store implements IStore {
     constructor(dir: string) {
         mkdirSync(dir, { recursive: true });
         this._db = new DatabaseSync(join(dir, 'coordinator.sqlite'));
+
+        // Overwrites what is deleted, so that a patient's name does not stay in the file's free pages (ADR 0026).
+        this._db.exec('PRAGMA secure_delete = ON');
         this._db.exec(`CREATE TABLE IF NOT EXISTS encounters (
             id TEXT PRIMARY KEY,
             hn TEXT NOT NULL,

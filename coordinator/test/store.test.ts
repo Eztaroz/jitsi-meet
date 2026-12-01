@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -74,6 +74,28 @@ describe('a SQLite database made by an older release', () => {
         } finally {
             store.close();
         }
+    });
+});
+
+describe('a SQLite file', () => {
+    // Every HN and name here is made up.
+    it('keeps nothing of a telemed appointment deleted from it, in its free pages either (ADR 0026)', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'store-'));
+        const store = new Store(dir);
+        const appointment = (name: string) => ({ clinicCode: 'GYN', doctorCode: 205, hn: '9000001', name });
+        const holds = (name: string) =>
+            readdirSync(dir).some(file => readFileSync(join(dir, file)).includes(name));
+
+        store.replaceTelemedDay('2030-01-01', [ appointment('Replaced Patient') ], T0);
+        assert.ok(holds('Replaced Patient'));
+
+        store.replaceTelemedDay('2030-01-01', [ appointment('Swept Patient') ], T0);
+        assert.ok(!holds('Replaced Patient'));
+
+        store.deleteTelemedDaysBefore('2030-01-02');
+        store.close();
+
+        assert.ok(!holds('Swept Patient'));
     });
 });
 
