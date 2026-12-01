@@ -1,0 +1,781 @@
+<!doctype html>
+<!--
+    PROTOTYPE, throwaway. Not part of the coordinator's screen and never served: screenRoutes.ts serves only the files
+    it names. Open this file straight in a browser (double-click it).
+
+    Question it answers: what should "today's telemed appointments" look like on the coordinator's screen?
+    Three variants of the appointments view, switchable via `?variant=A|B|C`, the floating bar at the bottom, or the
+    left and right arrow keys.
+
+    Settled before the prototype (grilling, 2026-12-01; GLOSSARY "Telemed appointment", "Outstanding appointment";
+    ADR 0026) and shared by every variant: a header figure "นัดรอรับบริการ" next to "รอคิว", counting the outstanding
+    appointments of the clinic followed, which opens the view; the view lists every telemed appointment of today with
+    HN, full name, time, clinic, doctor code and status (ยังไม่เข้าห้อง / อยู่ในห้อง ยังไม่เริ่ม / stage / เสร็จแล้ว),
+    sorted by time; done rows dimmed; a late mark 30 minutes past the time; it follows the clinic filter; a row whose
+    patient has a room takes the coordinator to that patient's card; a note when the HIS could not be read.
+    What the variants disagree on: where the view sits (a sheet over the board, a panel in the page, a timeline) and
+    what it puts first (the list, the status, the hour).
+
+    Round 2 (2026-12-01): the user picked C's timeline, but not pushed into the page. D shows it in a popup over the
+    board, E as a view of its own next to "คิว" and "ห้องและการย้าย". The bar cycles D, E and C; A and B stay
+    reachable by `?variant=A|B`.
+
+    All data is fake (made-up names and HNs) and lives in memory. "Now" is fixed at 10:40.
+-->
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>หน้าจอผู้ประสานงาน (prototype นัดวันนี้)</title>
+    <link rel="stylesheet" href="screen.css">
+    <style>
+        /* ---------- Shared: the new header figure, the stale note, the spotlight ---------- */
+        .stat[data-tone='appt'] { --tone: #0b5f6b; --tone-soft: #d8f0f2; }
+        /* The figure is a button: a rounded chip that shows it can be pressed, and wears its own tone while open. */
+        #stat-appt {
+            border: 1px solid transparent;
+            border-radius: 12px;
+            margin: 0 .35rem;
+            padding: .3rem .8rem .3rem .35rem;
+            transition: background .15s, border-color .15s, box-shadow .15s;
+        }
+        #stat-appt:hover { background: var(--surface-2); border-color: var(--line); }
+        #stat-appt:focus-visible { box-shadow: var(--ring); outline: 0; }
+        #stat-appt > .i { transition: background .15s, color .15s; }
+        #stat-appt[aria-expanded='true'] {
+            background: var(--tone-soft);
+            border-color: color-mix(in srgb, var(--tone) 55%, transparent);
+            box-shadow: 0 1px 2px rgb(13 23 34 / 8%);
+        }
+        #stat-appt[aria-expanded='true'] > .i { background: var(--tone); color: var(--on-accent); }
+        #stat-appt[aria-expanded='true'] strong, #stat-appt[aria-expanded='true'] .stat-label { color: var(--tone); }
+        /* With the popup open, the figure stays above the scrim, so it still says what is open. */
+        body[data-popup='true'] .topbar { z-index: 41; }
+        body[data-popup='true'] .topbar > *:not(#head), body[data-popup='true'] #head > *:not(.stats),
+        body[data-popup='true'] .stats > *:not(#stat-appt) { opacity: .35; pointer-events: none; }
+        .stat-stale { color: var(--warn); grid-column: 3; grid-row: 1 / span 2; margin-left: .2rem; }
+        .stat-stale .i { height: 1rem; width: 1rem; }
+
+        .ap-note { align-items: center; color: var(--muted); display: flex; flex-wrap: wrap; font-size: .88rem; gap: .35rem .6rem; }
+        .ap-note .i { height: 1rem; width: 1rem; }
+        .ap-note[data-stale='true'] { background: var(--warn-soft); border-radius: var(--radius-sm); color: var(--warn); font-weight: 600; padding: .4rem .7rem; }
+
+        .spot { animation: spot 2.4s ease-out 1; }
+        @keyframes spot {
+            0%, 60% { box-shadow: 0 0 0 4px var(--accent), 0 8px 20px -8px rgb(11 79 179 / 45%); }
+            100% { box-shadow: none; }
+        }
+
+        .ap-status { border-radius: 6px; font-size: .85rem; font-weight: 600; line-height: 1.6; padding: 0 .45rem; white-space: nowrap; }
+        .ap-status[data-state='absent'] { background: var(--surface-3); color: var(--text); }
+        .ap-status[data-state='inroom'] { background: var(--warn-soft); color: var(--warn); }
+        .ap-status[data-state='serving'] { background: var(--accent-soft); color: var(--accent); }
+        .ap-status[data-state='done'] { background: var(--ok-soft); color: var(--ok); }
+        .ap-late { align-items: center; color: var(--danger); display: inline-flex; font-size: .85rem; font-weight: 700; gap: .2rem; white-space: nowrap; }
+        .ap-late .i { height: .9rem; width: .9rem; }
+        .ap-time { font-variant-numeric: tabular-nums; font-weight: 700; }
+        .ap-doc { color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+        .ap-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+        .ap-hn { color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+        [data-done='true'] { opacity: .5; }
+        [data-go='true'] { cursor: pointer; }
+        [data-go='true']:hover { background: var(--surface-2); }
+
+        /* ---------- Variant A: a sheet over the board, a table-like list with status chips ---------- */
+        #va-sheet .sheet { width: min(44rem, 100%); }
+        .va-filter { display: flex; flex-wrap: wrap; gap: .4rem; }
+        .va-filter button { border-radius: 999px; font-size: .88rem; min-height: 2rem; padding: 0 .8rem; }
+        .va-filter button[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+        .va-list { list-style: none; margin: 0; padding: 0; }
+        .va-row { align-items: center; border-top: 1px solid var(--line); column-gap: .8rem; display: grid; grid-template-columns: 3.4rem minmax(0, 1fr) auto; padding: .55rem .5rem; row-gap: .15rem; }
+        .va-row:first-child { border-top: 0; }
+        .va-who { display: grid; min-width: 0; }
+        .va-meta { color: var(--muted); font-size: .88rem; }
+        .va-end { display: grid; gap: .15rem; justify-items: end; }
+        .va-go { color: var(--accent); }
+
+        /* ---------- Variant B: a panel in the page, one column per status ---------- */
+        #vb-panel { display: grid; gap: .8rem; padding: 1rem 1.1rem; }
+        .vb-head { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between; }
+        .vb-cols { display: grid; gap: .7rem; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, .7fr); }
+        .vb-col { background: var(--lane); border-radius: var(--radius-sm); display: grid; align-content: start; gap: .45rem; padding: .5rem; }
+        .vb-col h3 { align-items: center; display: flex; font-size: .92rem; gap: .4rem; padding: .1rem .2rem; }
+        .vb-col h3 .count { background: var(--surface); margin-left: auto; }
+        .vb-col[data-state='absent'] h3 .i { color: var(--text); }
+        .vb-col[data-state='inroom'] h3 .i { color: var(--warn); }
+        .vb-col[data-state='serving'] h3 .i { color: var(--accent); }
+        .vb-col[data-state='done'] h3 .i { color: var(--ok); }
+        .vb-card { background: var(--surface); border-radius: var(--radius-sm); box-shadow: var(--shadow-sm); display: grid; gap: .1rem; padding: .45rem .6rem; position: relative; }
+        .vb-card[data-late='true']::before { background: var(--tier-long); border-radius: var(--radius-sm) 0 0 var(--radius-sm); bottom: 0; content: ''; left: 0; position: absolute; top: 0; width: 4px; }
+        .vb-top { align-items: center; display: flex; flex-wrap: wrap; gap: .2rem .5rem; }
+        .vb-sub { color: var(--muted); display: flex; flex-wrap: wrap; font-size: .85rem; gap: .1rem .5rem; }
+        .vb-done-list { display: grid; gap: .2rem; font-size: .88rem; }
+        .vb-done-list span { color: var(--muted); }
+        .vb-col[data-state='done'] details summary { color: var(--muted); cursor: pointer; font-size: .88rem; }
+        @media (max-width: 1100px) { .vb-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        @media (max-width: 640px) { .vb-cols { grid-template-columns: minmax(0, 1fr); } }
+
+        /* ---------- Variant C: a timeline by hour, with a "now" line ---------- */
+        #vc-panel { display: grid; gap: .8rem; padding: 1rem 1.1rem; }
+        .vc-hours { display: grid; }
+        .vc-hour { border-top: 1px solid var(--line); display: grid; gap: .8rem; grid-template-columns: 4.2rem minmax(0, 1fr); padding: .45rem 0; position: relative; }
+        .vc-hour[data-past='true'] .vc-label { color: var(--faint); }
+        .vc-label { font-variant-numeric: tabular-nums; font-weight: 700; padding-top: .3rem; }
+        .vc-label small { color: var(--muted); display: block; font-size: .8rem; font-weight: 500; }
+        .vc-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+        .vc-chip { align-items: center; background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; display: inline-flex; gap: .4rem; padding: .15rem .65rem .15rem .3rem; }
+        .vc-chip .dot { border-radius: 50%; flex: none; height: .75rem; width: .75rem; }
+        .vc-chip[data-state='absent'] .dot { box-shadow: inset 0 0 0 2px var(--line-strong); }
+        .vc-chip[data-state='inroom'] .dot { background: var(--tier-warn); }
+        .vc-chip[data-state='serving'] .dot { background: var(--accent); }
+        .vc-chip[data-state='done'] .dot { background: var(--ok); }
+        .vc-chip[data-late='true'] { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+        .vc-now { border-top: 2px solid var(--danger); left: 0; position: absolute; right: 0; }
+        .vc-now span { background: var(--danger); border-radius: 0 0 6px 6px; color: var(--on-accent); font-size: .78rem; font-weight: 700; left: 0; padding: 0 .4rem; position: absolute; top: 0; }
+        .vc-legend { color: var(--muted); display: flex; flex-wrap: wrap; font-size: .88rem; gap: .3rem 1rem; }
+        .vc-legend span { align-items: center; display: inline-flex; gap: .35rem; }
+        .vc-tip { color: var(--muted); font-size: .85rem; }
+
+        /* ---------- Variant D: the timeline in a popup over the board ---------- */
+        /* It opens under the header, which stays above the scrim (see #stat-appt). */
+        #vd-modal { align-items: start; display: grid; inset: 0; justify-items: center; padding: 8rem 0 1.5rem; position: fixed; z-index: 40; }
+        #vd-modal .vd-scrim { background: rgb(13 23 34 / 34%); inset: 0; position: absolute; }
+        #vd-modal .panel { box-shadow: var(--shadow-lg); max-height: calc(100vh - 9.5rem); overflow-y: auto; position: relative; width: min(72rem, calc(100% - 2rem)); }
+        #vd-modal .vb-head { background: var(--surface); position: sticky; top: -1rem; z-index: 2; padding: .4rem 0; }
+
+        /* ---------- Variant E: the timeline as a view of its own, like "คิว" and "ห้องและการย้าย" ---------- */
+        #view-appts { grid-template-columns: minmax(0, 1fr); }
+        #view-appts .panel { min-height: calc(100vh - 12rem); }
+
+        /* ---------- The prototype switcher: not part of any design ---------- */
+        #proto-bar {
+            align-items: center; background: #111; border-radius: 999px; bottom: 16px; box-shadow: 0 8px 28px rgb(0 0 0 / 35%);
+            color: #fff; display: flex; flex-wrap: wrap; font: 600 14px/1.4 system-ui, sans-serif; gap: 8px 12px; justify-content: center;
+            left: 50%; max-width: calc(100% - 32px); padding: 8px 16px; position: fixed; transform: translateX(-50%); z-index: 100;
+        }
+        #proto-bar button { background: #333; border: 0; border-radius: 999px; color: #fff; font: inherit; min-height: 30px; padding: 0 12px; }
+        #proto-bar button:hover { background: #555; }
+        #proto-bar label { align-items: center; display: inline-flex; gap: 6px; }
+        #proto-state { color: #bbb; font-weight: 400; }
+        main { padding-bottom: 7rem; }
+    </style>
+</head>
+<body>
+    <svg class="sprite" aria-hidden="true" focusable="false">
+        <symbol id="i-logo" viewBox="0 0 24 24"><rect width="24" height="24" rx="7" fill="currentColor" stroke="none"/><path d="M12 6.5v11M6.5 12h11" stroke="#fff" stroke-width="2.6"/></symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+        <symbol id="i-stethoscope" viewBox="0 0 24 24"><path d="M5 3H4a1 1 0 0 0-1 1v5a5 5 0 0 0 10 0V4a1 1 0 0 0-1-1h-1M8 14v1a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/></symbol>
+        <symbol id="i-door" viewBox="0 0 24 24"><path d="M18 20V5a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v15M3 20h18M14.5 12v.01"/></symbol>
+        <symbol id="i-swap" viewBox="0 0 24 24"><path d="m8 3-4 4 4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></symbol>
+        <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4M12 17h.01"/></symbol>
+        <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+        <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+        <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
+        <symbol id="i-useroff" viewBox="0 0 24 24"><circle cx="10" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h6M17 15l5 5M22 15l-5 5"/></symbol>
+        <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M8 17v-5M13 17V8M18 17v-8"/></symbol>
+    </svg>
+
+    <header class="topbar">
+        <div class="brand">
+            <svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#i-logo"/></svg>
+            <div>
+                <h1>หน้าจอผู้ประสานงาน</h1>
+                <p class="tagline">คิว ห้อง และเจ้าหน้าที่ ในหน้าเดียว</p>
+            </div>
+        </div>
+        <div id="head">
+            <div class="segmented" role="group" aria-label="มุมมอง">
+                <button id="view-btn-queue" type="button" aria-pressed="true">คิว</button>
+                <button type="button" aria-pressed="false">ห้องและการย้าย</button>
+                <!-- Variant E only: the appointments as a view of their own. -->
+                <button id="view-btn-appts" type="button" aria-pressed="false" hidden>นัดวันนี้</button>
+            </div>
+            <div class="stats" role="group" aria-label="สรุป">
+                <div class="stat" data-tone="warn">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-clock"/></svg>
+                    <strong id="stat-waiting">0</strong>
+                    <span class="stat-label">รอคิว</span>
+                </div>
+                <!-- NEW: the outstanding appointments of the clinic followed; opens the appointments view. -->
+                <button id="stat-appt" type="button" class="stat" data-tone="appt" aria-expanded="false">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-calendar"/></svg>
+                    <strong id="stat-outstanding">0</strong>
+                    <span class="stat-label">นัดรอรับบริการ</span>
+                    <span class="stat-stale" hidden title="อ่าน HIS ไม่ได้"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-alert"/></svg></span>
+                </button>
+                <div class="stat" data-tone="accent">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-stethoscope"/></svg>
+                    <strong id="stat-active">0</strong>
+                    <span class="stat-label">ระหว่างบริการ</span>
+                </div>
+                <div class="stat" data-tone="ok">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-door"/></svg>
+                    <strong>9</strong>
+                    <span class="stat-label">ห้องเปิด</span>
+                </div>
+                <div class="stat" data-tone="lounge">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-swap"/></svg>
+                    <strong>0</strong>
+                    <span class="stat-label">กำลังย้าย</span>
+                </div>
+            </div>
+            <div id="who">
+                <span class="live" data-state="ok"><i class="live-dot"></i><span>อัปเดตแล้ว</span></span>
+                <span class="user"><span class="avatar" aria-hidden="true">ผป</span><span>ผู้ประสานงาน ทดสอบ</span></span>
+            </div>
+        </div>
+    </header>
+
+    <main id="board">
+        <div id="view-queue" class="view">
+            <div id="board-bar">
+                <span class="board-bar-label">คลินิก</span>
+                <div id="clinic-filter" class="segmented" role="group" aria-label="กรองคิวตามคลินิก"></div>
+                <button id="today-toggle" type="button" class="secondary">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-chart"/></svg>
+                    <span>สถิติวันนี้</span>
+                </button>
+            </div>
+
+            <!-- Variant B and C mount their panel here, in the page, under the bar. -->
+            <div id="inline-slot"></div>
+
+            <section id="unqueued" aria-label="ผู้ป่วยที่ยังไม่เข้าคิว">
+                <h2 class="uq-head">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-door"/></svg>
+                    <span>อยู่ในห้องแต่ยังไม่เข้าคิว</span>
+                    <span class="count" id="uq-count">0</span>
+                </h2>
+                <div class="uq-list" id="uq-list"></div>
+            </section>
+
+            <section id="queues" aria-label="คิวผู้ป่วย">
+                <div id="queue-list" style="grid-template-columns: repeat(4, minmax(13rem, 1fr));"></div>
+            </section>
+        </div>
+
+        <!-- Variant E mounts the timeline here, as a view in place of the queue. -->
+        <div id="view-appts" class="view" hidden></div>
+
+        <!-- Variant A mounts its sheet here, over the board. -->
+        <div id="va-sheet" hidden>
+            <div id="scrim"></div>
+        </div>
+
+        <!-- Variant D mounts the timeline here, in a popup over the board. -->
+        <div id="vd-modal" hidden>
+            <div class="vd-scrim"></div>
+        </div>
+    </main>
+
+    <div id="proto-bar" role="group" aria-label="prototype switcher">
+        <button id="proto-prev" type="button" aria-label="variant ก่อนหน้า">←</button>
+        <span id="proto-label"></span>
+        <button id="proto-next" type="button" aria-label="variant ถัดไป">→</button>
+        <label><input id="proto-stale" type="checkbox"> จำลอง: อ่าน HIS ไม่ได้</label>
+        <span id="proto-state"></span>
+    </div>
+
+    <script>
+        // ---------- Fake data, in memory ----------
+        const NOW = 10 * 60 + 40; // 10:40, in minutes of the day
+        const CLINICS = [
+            { id: 'med', name: 'อายุรกรรม' },
+            { id: 'gyn', name: 'นรีเวช' },
+            { id: 'psy', name: 'จิตเวช' }
+        ];
+        const CLINIC_NAMES = Object.fromEntries(CLINICS.map(c => [ c.id, c.name ]));
+        const STAGES = [
+            [ 'waiting', 'รอ' ], [ 'intake', 'ซักประวัติ' ], [ 'examination', 'พบแพทย์' ], [ 'aftercare', 'หลังพบแพทย์' ]
+        ];
+        const STAGE_NAMES = Object.fromEntries(STAGES);
+
+        // state: absent (no room, no encounter), inroom (room open, no encounter), a stage id, or done.
+        // All names and HNs are made up.
+        const APPOINTMENTS = [
+            { hn: '0000101', name: 'นายทดสอบ ใจดี', time: '08:30', clinic: 'med', doctor: 205, state: 'done' },
+            { hn: '0000102', name: 'นางสาวสมมติ รักเรียน', time: '08:30', clinic: 'gyn', doctor: 318, state: 'done' },
+            { hn: '0000103', name: 'นายตัวอย่าง มีสุข', time: '09:00', clinic: 'med', doctor: 205, state: 'examination' },
+            { hn: '0000104', name: 'นางจำลอง สายใจ', time: '09:00', clinic: 'psy', doctor: 412, state: 'absent' },
+            { hn: '0000105', name: 'นายสาธิต ทองดี', time: '09:30', clinic: 'gyn', doctor: 318, state: 'aftercare' },
+            { hn: '0000106', name: 'นางสาวทดลอง ศรีสุข', time: '09:30', clinic: 'med', doctor: 127, state: 'inroom', inRoomMin: 12 },
+            { hn: '0000107', name: 'นายสมมุติ แก้วกล้า', time: '10:00', clinic: 'med', doctor: 205, state: 'waiting' },
+            { hn: '0000108', name: 'นางตัวแทน ใจงาม', time: '10:00', clinic: 'psy', doctor: 412, state: 'absent' },
+            { hn: '0000109', name: 'นายนามสมมติ ดวงดี', time: '10:30', clinic: 'gyn', doctor: 318, state: 'inroom', inRoomMin: 3 },
+            { hn: '0000110', name: 'นางสาวทดสอบ สองครั้ง', time: '10:30', clinic: 'med', doctor: 127, state: 'absent' },
+            { hn: '0000111', name: 'นายตัวอย่าง บ่ายสาม', time: '13:00', clinic: 'med', doctor: 205, state: 'absent' },
+            { hn: '0000112', name: 'นางสาวสาธิต บ่ายโมง', time: '13:00', clinic: 'gyn', doctor: 318, state: 'absent' },
+            { hn: '0000113', name: 'นายจำลอง เย็นนี้', time: '14:30', clinic: 'psy', doctor: 412, state: 'absent' },
+            { hn: '0000114', name: 'นางทดลอง ไม่ระบุเวลา', time: '', clinic: 'med', doctor: 127, state: 'absent' }
+        ];
+
+        // Patients in the queues who came without a telemed appointment (started by hand): context only.
+        const WALK_INS = [
+            { hn: '0000201', clinic: 'med', state: 'waiting', waited: 6 },
+            { hn: '0000202', clinic: 'gyn', state: 'intake', waited: 2 }
+        ];
+
+        const ui = {
+            variant: new URLSearchParams(location.search).get('variant') || 'A',
+            clinic: '',
+            open: false,
+            stale: false,
+            statusFilter: 'outstanding' // variant A only
+        };
+        // Round 2 (the user picked C, but not in the page): D and E first, C kept to compare. A and B stay reachable
+        // by ?variant=A|B only.
+        const VARIANTS = { D: 'เส้นเวลาใน popup', E: 'เส้นเวลาเป็นมุมมองแยก', C: 'เส้นเวลาในหน้า (เดิม)',
+            A: 'แผ่นข้าง (รายการ)', B: 'แผงในหน้า (ตามสถานะ)' };
+
+        // ---------- Derived ----------
+        const minutesOf = t => { const m = /^(\d{1,2}):(\d{2})/.exec(t); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+        const kindOf = a => a.state === 'absent' || a.state === 'inroom' || a.state === 'done' ? a.state : 'serving';
+        const isOutstanding = a => a.state === 'absent' || a.state === 'inroom';
+        const lateBy = a => { const t = minutesOf(a.time); return isOutstanding(a) && t !== null && NOW - t >= 30 ? NOW - t : 0; };
+        const hasRoom = a => a.state !== 'absent' && a.state !== 'done';
+        const statusText = a => a.state === 'absent' ? 'ยังไม่เข้าห้อง'
+            : a.state === 'inroom' ? `อยู่ในห้อง · ยังไม่เริ่ม ${a.inRoomMin} น.`
+            : a.state === 'done' ? 'เสร็จแล้ว'
+            : a.state === 'waiting' ? 'รอคิว' : STAGE_NAMES[a.state];
+        const followed = list => list.filter(a => !ui.clinic || a.clinic === ui.clinic);
+        const byTime = (a, b) => (minutesOf(a.time) ?? 1e9) - (minutesOf(b.time) ?? 1e9) || a.hn.localeCompare(b.hn);
+        const visible = () => followed(APPOINTMENTS).slice().sort(byTime);
+        const updated = () => ui.stale ? '10:15' : '10:38';
+
+        // ---------- Tiny DOM helpers ----------
+        const $ = id => document.getElementById(id);
+        function el(tag, cls, text) {
+            const n = document.createElement(tag);
+            if (cls) n.className = cls;
+            if (text !== undefined) n.textContent = text;
+            return n;
+        }
+        function icon(name) {
+            const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            s.setAttribute('class', 'i');
+            const u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+            u.setAttribute('href', `#i-${name}`);
+            s.appendChild(u);
+            return s;
+        }
+        function statusChip(a) {
+            const s = el('span', 'ap-status', statusText(a));
+            s.dataset.state = kindOf(a);
+            return s;
+        }
+        function lateChip(a) {
+            const m = lateBy(a);
+            if (!m) return null;
+            const s = el('span', 'ap-late');
+            s.append(icon('alert'), el('span', '', `สาย ${m} นาที`));
+            return s;
+        }
+        function staleNote() {
+            const p = el('p', 'ap-note');
+            p.dataset.stale = String(ui.stale);
+            p.append(icon(ui.stale ? 'alert' : 'info'), el('span', '', ui.stale
+                ? `อ่าน HIS ไม่ได้ · แสดงข้อมูลที่อ่านได้ล่าสุดเมื่อ ${updated()}`
+                : `อัปเดตจาก HIS ล่าสุด ${updated()} · อัปเดตทุก 5 นาที`));
+            return p;
+        }
+        // A row whose patient has a room takes the coordinator to that patient's card.
+        function wireGo(node, a) {
+            node.title = hasRoom(a) ? 'ไปที่การ์ดของผู้ป่วย'
+                : a.state === 'done' ? 'encounter เสร็จแล้ว' : 'ผู้ป่วยยังไม่เข้าห้อง';
+            if (!hasRoom(a)) return;
+            node.dataset.go = 'true';
+            node.tabIndex = 0;
+            node.addEventListener('click', () => goTo(a));
+            node.addEventListener('keydown', e => { if (e.key === 'Enter') goTo(a); });
+        }
+        function goTo(a) {
+            // Only the in-page timeline (C) stays open: the sheet, the popup and the view all give way to the card.
+            if (ui.variant !== 'B' && ui.variant !== 'C') setOpen(false);
+            const target = $(`card-${a.hn}`);
+            if (!target) return;
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            target.classList.remove('spot');
+            void target.offsetWidth;
+            target.classList.add('spot');
+        }
+
+        // ---------- The board around it (context, as the real screen draws it) ----------
+        function drawFilter() {
+            const f = $('clinic-filter');
+            f.textContent = '';
+            [ { id: '', name: 'ทั้งหมด' }, ...CLINICS ].forEach(c => {
+                const b = el('button', '', c.name);
+                b.type = 'button';
+                b.setAttribute('aria-pressed', String(ui.clinic === c.id));
+                b.addEventListener('click', () => { ui.clinic = c.id; render(); });
+                f.appendChild(b);
+            });
+        }
+        function drawBoard() {
+            const inQueue = [ ...followed(APPOINTMENTS).filter(a => STAGE_NAMES[a.state]),
+                ...followed(WALK_INS).map(w => ({ ...w, walkIn: true })) ];
+            const lanes = $('queue-list');
+            lanes.textContent = '';
+            STAGES.forEach(([ id, name ]) => {
+                const lane = el('div', 'queue');
+                lane.dataset.stage = id;
+                const items = inQueue.filter(p => p.state === id);
+                const h = el('h3');
+                const tile = el('span', 'tile');
+                tile.appendChild(icon(id === 'examination' ? 'stethoscope' : 'clock'));
+                h.append(tile, el('span', 'stage-name', name), el('span', 'count', String(items.length)));
+                const body = el('div', 'col-body');
+                items.forEach(p => {
+                    const t = el('div', 'ticket');
+                    t.id = `card-${p.hn}`;
+                    const line = el('div', 'card-line');
+                    line.append(el('button', 'hn-link', p.hn));
+                    const end = el('div', 'card-end');
+                    const wait = el('span', 'wait');
+                    wait.append(icon('clock'), el('span', '', `${p.waited ?? 8} น.`));
+                    end.appendChild(wait);
+                    line.appendChild(end);
+                    const badges = el('div', 'card-badges');
+                    badges.append(el('span', 'badge clinic', CLINIC_NAMES[p.clinic]));
+                    if (!p.walkIn) badges.append(el('span', 'badge at', `นัด ${p.time}`));
+                    t.append(line, badges);
+                    body.appendChild(t);
+                });
+                lane.append(h, body);
+                lanes.appendChild(lane);
+            });
+
+            const strip = $('uq-list');
+            strip.textContent = '';
+            const inRoom = followed(APPOINTMENTS).filter(a => a.state === 'inroom');
+            $('uq-count').textContent = String(inRoom.length);
+            $('unqueued').hidden = !inRoom.length;
+            inRoom.forEach(a => {
+                const c = el('div', 'uq-card');
+                c.id = `card-${a.hn}`;
+                const wait = el('span', 'uq-wait');
+                wait.append(icon('clock'), el('span', '', `${a.inRoomMin} น.`));
+                const badge = el('span', 'badge uq-appointment', `นัด ${a.time} ${CLINIC_NAMES[a.clinic]}`);
+                const go = el('button', 'uq-go primary', 'เข้าคิว');
+                go.type = 'button';
+                c.append(el('strong', '', a.hn), wait, badge, go);
+                strip.appendChild(c);
+            });
+        }
+        function drawStats() {
+            const list = followed(APPOINTMENTS);
+            const outstanding = list.filter(isOutstanding);
+            const inRoom = outstanding.filter(a => a.state === 'inroom').length;
+            const late = outstanding.filter(lateBy).length;
+            const waiting = [ ...list, ...followed(WALK_INS) ].filter(p => p.state === 'waiting').length;
+            const active = [ ...list, ...followed(WALK_INS) ].filter(p => STAGE_NAMES[p.state] && p.state !== 'waiting').length;
+            $('stat-waiting').textContent = String(waiting);
+            $('stat-active').textContent = String(active);
+            $('stat-outstanding').textContent = String(outstanding.length);
+            const kpi = $('stat-appt');
+            kpi.title = `นัด telemed วันนี้ ${list.length} · ยังไม่เข้าห้อง ${outstanding.length - inRoom} · อยู่ในห้องแต่ยังไม่เริ่ม ${inRoom}`
+                + ` · สาย ${late}${ui.stale ? ` · อ่าน HIS ไม่ได้ (ข้อมูลเมื่อ ${updated()})` : ''}`;
+            kpi.setAttribute('aria-expanded', String(ui.open));
+            kpi.querySelector('.stat-stale').hidden = !ui.stale;
+            kpi.style.gridTemplateColumns = ui.stale ? 'auto auto auto' : '';
+        }
+
+        // ---------- Variant A: a sheet over the board, a list with status chips ----------
+        function drawA() {
+            const host = $('va-sheet');
+            host.querySelector('.sheet')?.remove();
+            host.hidden = !ui.open;
+            if (!ui.open) return;
+
+            const all = visible();
+            const groups = {
+                outstanding: [ 'รอรับบริการ', all.filter(isOutstanding) ],
+                serving: [ 'ระหว่างบริการ', all.filter(a => kindOf(a) === 'serving') ],
+                done: [ 'เสร็จแล้ว', all.filter(a => a.state === 'done') ],
+                all: [ 'ทั้งหมด', all ]
+            };
+            const sheet = el('aside', 'sheet');
+            sheet.setAttribute('aria-label', 'นัด telemed วันนี้');
+            const head = el('div', 'sheet-head');
+            const top = el('div', 'sheet-top');
+            const title = el('div', 'sheet-title');
+            title.append(el('span', 'sheet-eyebrow', ui.clinic ? `คลินิก${CLINIC_NAMES[ui.clinic]}` : 'ทุกคลินิก'),
+                el('h2', '', 'นัด telemed วันนี้'));
+            const close = el('button', 'sheet-close ghost');
+            close.type = 'button';
+            close.setAttribute('aria-label', 'ปิด');
+            close.appendChild(icon('x'));
+            close.addEventListener('click', () => setOpen(false));
+            top.append(title, close);
+            const filter = el('div', 'va-filter');
+            Object.entries(groups).forEach(([ key, [ name, items ] ]) => {
+                const b = el('button', '', `${name} ${items.length}`);
+                b.type = 'button';
+                b.setAttribute('aria-pressed', String(ui.statusFilter === key));
+                b.addEventListener('click', () => { ui.statusFilter = key; render(); });
+                filter.appendChild(b);
+            });
+            head.append(top, staleNote(), filter);
+
+            const body = el('div', 'sheet-body');
+            const list = el('ul', 'va-list');
+            groups[ui.statusFilter][1].forEach(a => {
+                const row = el('li', 'va-row');
+                row.id = `ap-${a.hn}`;
+                row.dataset.done = String(a.state === 'done');
+                const who = el('div', 'va-who');
+                who.append(el('span', 'ap-name', a.name),
+                    el('span', 'va-meta', `HN ${a.hn} · ${CLINIC_NAMES[a.clinic]} · แพทย์ ${a.doctor}`));
+                const end = el('div', 'va-end');
+                end.append(statusChip(a));
+                const late = lateChip(a);
+                if (late) end.append(late);
+                if (hasRoom(a)) { const g = el('span', 'va-go'); g.appendChild(icon('arrow')); end.append(g); }
+                row.append(el('span', 'ap-time', a.time || '—'), who, end);
+                wireGo(row, a);
+                list.appendChild(row);
+            });
+            if (!list.children.length) list.appendChild(el('li', 'va-row', 'ไม่มีนัดในกลุ่มนี้'));
+            body.appendChild(list);
+            sheet.append(head, body);
+            host.appendChild(sheet);
+        }
+
+        // ---------- Variant B: a panel in the page, one column per status ----------
+        function drawB() {
+            const slot = $('inline-slot');
+            slot.textContent = '';
+            if (!ui.open) return;
+            const all = visible();
+            const panel = el('section', 'panel');
+            panel.id = 'vb-panel';
+            const head = el('div', 'vb-head');
+            const h = el('h2');
+            h.append(icon('calendar'), el('span', '', `นัด telemed วันนี้${ui.clinic ? ` · ${CLINIC_NAMES[ui.clinic]}` : ''}`),
+                el('span', 'count', String(all.length)));
+            const close = el('button', 'secondary', 'ซ่อน');
+            close.type = 'button';
+            close.addEventListener('click', () => setOpen(false));
+            head.append(h, staleNote(), close);
+
+            const cols = el('div', 'vb-cols');
+            const columns = [
+                [ 'absent', 'ยังไม่เข้าห้อง', 'useroff' ],
+                [ 'inroom', 'อยู่ในห้อง ยังไม่เริ่ม', 'door' ],
+                [ 'serving', 'ระหว่างบริการ', 'stethoscope' ],
+                [ 'done', 'เสร็จแล้ว', 'check' ]
+            ];
+            columns.forEach(([ kind, name, ic ]) => {
+                const items = all.filter(a => kindOf(a) === kind);
+                const col = el('div', 'vb-col');
+                col.dataset.state = kind;
+                const ch = el('h3');
+                ch.append(icon(ic), el('span', '', name), el('span', 'count', String(items.length)));
+                col.appendChild(ch);
+                if (kind === 'done') {
+                    // Done ones fold away: they are only the day's record here.
+                    const d = el('details');
+                    d.appendChild(el('summary', '', items.length ? 'แสดงรายชื่อ' : 'ยังไม่มี'));
+                    const l = el('div', 'vb-done-list');
+                    items.forEach(a => {
+                        const r = el('div');
+                        r.dataset.done = 'true';
+                        r.append(el('strong', 'ap-time', `${a.time} `), document.createTextNode(a.name), el('span', '', ` · ${a.hn}`));
+                        l.appendChild(r);
+                    });
+                    d.appendChild(l);
+                    col.appendChild(d);
+                } else {
+                    items.forEach(a => {
+                        const c = el('div', 'vb-card');
+                        c.id = `ap-${a.hn}`;
+                        c.dataset.late = String(Boolean(lateBy(a)));
+                        const top = el('div', 'vb-top');
+                        top.append(el('span', 'ap-time', a.time || '—'), el('span', 'ap-name', a.name));
+                        const late = lateChip(a);
+                        if (late) top.append(late);
+                        const sub = el('div', 'vb-sub');
+                        sub.append(el('span', '', `HN ${a.hn}`), el('span', '', CLINIC_NAMES[a.clinic]), el('span', '', `แพทย์ ${a.doctor}`));
+                        if (kind === 'serving') sub.append(statusChip(a));
+                        if (kind === 'inroom') sub.append(el('span', '', `รอ ${a.inRoomMin} น.`));
+                        c.append(top, sub);
+                        wireGo(c, a);
+                        col.appendChild(c);
+                    });
+                    if (!items.length) col.appendChild(el('p', 'ap-doc', 'ไม่มี'));
+                }
+                cols.appendChild(col);
+            });
+            panel.append(head, cols);
+            slot.appendChild(panel);
+        }
+
+        // ---------- Variant C: a timeline by hour, in the page; D and E mount the same timeline elsewhere ----------
+        function drawC() {
+            if (ui.open) $('inline-slot').appendChild(timeline('ซ่อน'));
+        }
+        function drawD() {
+            const host = $('vd-modal');
+            host.querySelector('.panel')?.remove();
+            host.hidden = !ui.open;
+            document.body.dataset.popup = String(ui.open);
+            if (!ui.open) return;
+            const panel = timeline('ปิด');
+            panel.setAttribute('role', 'dialog');
+            panel.setAttribute('aria-modal', 'true');
+            host.appendChild(panel);
+        }
+        function drawE() {
+            const view = $('view-appts');
+            view.textContent = '';
+            $('view-btn-appts').hidden = false;
+            $('view-btn-appts').setAttribute('aria-pressed', String(ui.open));
+            $('view-btn-queue').setAttribute('aria-pressed', String(!ui.open));
+            $('view-queue').hidden = ui.open;
+            view.hidden = !ui.open;
+            if (ui.open) view.appendChild(timeline('กลับไปที่คิว'));
+        }
+        function timeline(closeText) {
+            const all = visible();
+            const panel = el('section', 'panel');
+            panel.id = 'vc-panel';
+            const head = el('div', 'vb-head');
+            const h = el('h2');
+            const outstanding = all.filter(isOutstanding).length;
+            h.append(icon('calendar'), el('span', '', `นัด telemed วันนี้${ui.clinic ? ` · ${CLINIC_NAMES[ui.clinic]}` : ''}`),
+                el('span', 'count', `รอ ${outstanding} / ${all.length}`));
+            const close = el('button', 'secondary', closeText);
+            close.type = 'button';
+            close.addEventListener('click', () => setOpen(false));
+            head.append(h, staleNote(), close);
+
+            const legend = el('div', 'vc-legend');
+            [ [ 'absent', 'ยังไม่เข้าห้อง' ], [ 'inroom', 'อยู่ในห้อง ยังไม่เริ่ม' ], [ 'serving', 'ระหว่างบริการ' ], [ 'done', 'เสร็จแล้ว' ] ]
+                .forEach(([ k, n ]) => {
+                    const s = el('span', 'vc-chip');
+                    s.dataset.state = k;
+                    s.append(el('i', 'dot'), el('span', '', n));
+                    legend.appendChild(s);
+                });
+
+            const hours = el('div', 'vc-hours');
+            const byHour = new Map();
+            all.forEach(a => {
+                const t = minutesOf(a.time);
+                const key = t === null ? 'none' : Math.floor(t / 60);
+                if (!byHour.has(key)) byHour.set(key, []);
+                byHour.get(key).push(a);
+            });
+            const nums = [ ...byHour.keys() ].filter(k => k !== 'none');
+            const first = Math.min(8, ...nums), last = Math.max(15, ...nums);
+            for (let hr = first; hr <= last; hr++) {
+                const items = byHour.get(hr) || [];
+                const row = el('div', 'vc-hour');
+                row.dataset.past = String((hr + 1) * 60 <= NOW);
+                const label = el('div', 'vc-label', `${String(hr).padStart(2, '0')}:00`);
+                const outs = items.filter(isOutstanding).length;
+                if (items.length) label.appendChild(el('small', '', `รอ ${outs}/${items.length}`));
+                const chips = el('div', 'vc-chips');
+                items.forEach(a => chips.appendChild(chipC(a)));
+                if (!items.length) chips.appendChild(el('span', 'vc-tip', '—'));
+                row.append(label, chips);
+                if (NOW >= hr * 60 && NOW < (hr + 1) * 60) {
+                    const now = el('div', 'vc-now');
+                    now.style.top = `${((NOW - hr * 60) / 60) * 100}%`;
+                    now.appendChild(el('span', '', 'ตอนนี้ 10:40'));
+                    row.appendChild(now);
+                }
+                hours.appendChild(row);
+            }
+            if (byHour.has('none')) {
+                const row = el('div', 'vc-hour');
+                const chips = el('div', 'vc-chips');
+                byHour.get('none').forEach(a => chips.appendChild(chipC(a)));
+                row.append(el('div', 'vc-label', 'ไม่ระบุเวลา'), chips);
+                hours.appendChild(row);
+            }
+            panel.append(head, legend, hours, el('p', 'vc-tip', 'ชี้ที่นัดเพื่อดูรายละเอียด · คลิกนัดที่ผู้ป่วยอยู่ในห้องเพื่อไปที่การ์ด'));
+            return panel;
+        }
+        function chipC(a) {
+            const c = el('span', 'vc-chip');
+            c.id = `ap-${a.hn}`;
+            c.dataset.state = kindOf(a);
+            c.dataset.done = String(a.state === 'done');
+            c.dataset.late = String(Boolean(lateBy(a)));
+            const late = lateBy(a);
+            c.append(el('i', 'dot'), el('span', 'ap-time', a.time || '—'), el('span', 'ap-name', a.name));
+            if (late) c.append(el('span', 'ap-late', `+${late}`));
+            wireGo(c, a);
+            c.title = `HN ${a.hn} · ${CLINIC_NAMES[a.clinic]} · แพทย์ ${a.doctor} · ${statusText(a)}${late ? ` · สาย ${late} นาที` : ''}`
+                + (hasRoom(a) ? ' · คลิกเพื่อไปที่การ์ด' : '');
+            return c;
+        }
+
+        // ---------- Wiring ----------
+        function setOpen(open) { ui.open = open; render(); }
+        $('stat-appt').addEventListener('click', () => setOpen(!ui.open));
+        $('scrim').addEventListener('click', () => setOpen(false));
+        document.querySelector('#vd-modal .vd-scrim').addEventListener('click', () => setOpen(false));
+        $('view-btn-appts').addEventListener('click', () => setOpen(true));
+        $('view-btn-queue').addEventListener('click', () => setOpen(false));
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && ui.open) setOpen(false);
+        });
+
+        function render() {
+            drawFilter();
+            drawBoard();
+            drawStats();
+            $('va-sheet').hidden = true;
+            $('va-sheet').querySelector('.sheet')?.remove();
+            $('inline-slot').textContent = '';
+            $('vd-modal').hidden = true;
+            document.body.dataset.popup = 'false';
+            $('view-appts').hidden = true;
+            $('view-queue').hidden = false;
+            $('view-btn-appts').hidden = true;
+            $('view-btn-queue').setAttribute('aria-pressed', 'true');
+            ({ A: drawA, B: drawB, C: drawC, D: drawD, E: drawE })[ui.variant]();
+            drawProtoBar();
+        }
+
+        // ---------- The prototype switcher ----------
+        const KEYS = [ 'D', 'E', 'C' ];
+        function cycle(step) {
+            const at = Math.max(0, KEYS.indexOf(ui.variant));
+            const i = (at + step + KEYS.length) % KEYS.length;
+            ui.variant = KEYS[i];
+            const url = new URL(location.href);
+            url.searchParams.set('variant', ui.variant);
+            history.replaceState(null, '', url);
+            render();
+        }
+        function drawProtoBar() {
+            const list = followed(APPOINTMENTS);
+            const out = list.filter(isOutstanding);
+            $('proto-label').textContent = `${ui.variant} (${VARIANTS[ui.variant]})`;
+            $('proto-state').textContent = `คลินิก: ${ui.clinic ? CLINIC_NAMES[ui.clinic] : 'ทั้งหมด'} · นัด ${list.length}`
+                + ` · รอรับบริการ ${out.length} (ยังไม่เข้า ${out.filter(a => a.state === 'absent').length},`
+                + ` ในห้อง ${out.filter(a => a.state === 'inroom').length}) · สาย ${out.filter(lateBy).length}`
+                + ` · view ${ui.open ? 'เปิด' : 'ปิด'} · HIS ${ui.stale ? 'อ่านไม่ได้' : 'ปกติ'} · ตอนนี้ 10:40`;
+        }
+        $('proto-prev').addEventListener('click', () => cycle(-1));
+        $('proto-next').addEventListener('click', () => cycle(1));
+        $('proto-stale').addEventListener('change', e => { ui.stale = e.target.checked; render(); });
+        document.addEventListener('keydown', e => {
+            if (e.target.closest('input, textarea, [contenteditable]')) return;
+            if (e.key === 'ArrowLeft') cycle(-1);
+            if (e.key === 'ArrowRight') cycle(1);
+        });
+
+        if (!VARIANTS[ui.variant]) ui.variant = 'D';
+        ui.open = true; // open on load, so each variant shows its view at once
+        render();
+    </script>
+</body>
+</html>
