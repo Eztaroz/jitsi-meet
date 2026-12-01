@@ -310,6 +310,12 @@ export class CoordinatorService {
     private _telemedEveryMs?: number;
     private _readingTelemed = false;
 
+    /**
+     * The day whose last read of telemed appointments failed, if it did. The database is told of a read the HIS failed,
+     * but it may be what failed, so this remembers it too.
+     */
+    private _telemedFailedDay?: string;
+
     /** The stored copy of a day's telemed appointments, kept in memory until the next read or sweep changes it. */
     private _telemedCopy?: ITelemedDay & { day: string; };
 
@@ -907,6 +913,7 @@ export class CoordinatorService {
                 // A HisError's message never holds anything of a patient; another error's might.
                 log.warn('could not read the telemed appointments from the HIS',
                     { error: (error as Error).name, reason: error instanceof HisError ? error.message : undefined });
+                this._telemedFailedDay = day;
                 if (stillToday()) {
                     this._opts.store.noteTelemedReadFailed(day);
                 }
@@ -914,7 +921,10 @@ export class CoordinatorService {
                 return;
             }
             if (stillToday()) {
+                // What is read but cannot be kept never reaches the screen: that read failed too.
+                this._telemedFailedDay = day;
                 this._opts.store.replaceTelemedDay(day, appointments, new Date());
+                this._telemedFailedDay = undefined;
             }
         } finally {
             this._telemedCopy = undefined;
@@ -951,7 +961,7 @@ export class CoordinatorService {
                 rooms,
                 timeZone: this._opts.timeZone
             }),
-            failed,
+            failed: failed || this._telemedFailedDay === day,
             readAt
         };
     }

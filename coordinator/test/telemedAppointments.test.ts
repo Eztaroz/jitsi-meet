@@ -210,6 +210,44 @@ describe('the service keeps a copy of the day\'s telemed appointments (ADR 0026)
         }
     });
 
+    it('says the read failed, keeping the last copy, when what it read cannot be stored', async () => {
+        const made = service();
+        const failed = () => made.telemedToday([])?.failed;
+
+        await made.readTelemedAppointments();
+        assert.equal(failed(), false);
+
+        const broken = mock.method(store, 'replaceTelemedDay', () => {
+            throw new Error('disk full');
+        });
+
+        answer = async () => [ booked('9000002') ];
+        await assert.rejects(made.readTelemedAppointments(), /disk full/u);
+
+        assert.equal(failed(), true);
+        assert.deepEqual(made.telemedToday([])?.appointments.map(a => a.hn), [ '9000001' ]);
+
+        // The next read that is stored clears it.
+        broken.mock.restore();
+        await made.readTelemedAppointments();
+
+        assert.equal(failed(), false);
+    });
+
+    it('says the read failed even when the database cannot keep that either', async () => {
+        const made = service();
+
+        mock.method(store, 'noteTelemedReadFailed', () => {
+            throw new Error('disk full');
+        });
+        answer = async () => {
+            throw new HisError('the telemed appointments script answered 503');
+        };
+        await assert.rejects(made.readTelemedAppointments(), /disk full/u);
+
+        assert.equal(made.telemedToday([])?.failed, true);
+    });
+
     it('says in the log why the HIS could not be read', async () => {
         answer = async () => {
             throw new HisError('the telemed appointments script answered 503');
