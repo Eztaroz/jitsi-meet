@@ -51,7 +51,7 @@
     /** How long a notice that something went well stays; one that something went wrong stays until it is closed. */
     const OK_NOTICE_MS = 5000;
 
-    /** How long a room asked for from the queue stays picked out. */
+    /** How long a card gone to, of a room or of the board, stays picked out. */
     const SPOTLIGHT_MS = 3000;
     const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -465,11 +465,10 @@
     const filter = { kind: '',
         text: '' };
 
-    /** The room picked out from the queue, until when. */
-    let spotlight = { room: '',
-        until: 0 };
+    /** The room picked out from the queue, for as long as it is: the rooms are drawn anew, and it stays picked out. */
+    let spotlitRoom = '';
+    let spotlightTimer: ReturnType<typeof setTimeout> | undefined;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-    let cardSpotTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     /**
@@ -1278,16 +1277,7 @@
 
             return;
         }
-        const unspot = () => document.querySelectorAll('.ticket.spotlight, .uq-card.spotlight')
-            .forEach(node => node.classList.remove('spotlight'));
-
-        clearTimeout(cardSpotTimer);
-        unspot();
-        card.classList.add('spotlight');
-        cardSpotTimer = setTimeout(unspot, SPOTLIGHT_MS);
-        card.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-            block: 'center',
-            inline: 'nearest' });
+        spotlight(card);
         card.querySelector<HTMLElement>('.card-open, .uq-go')?.focus({ preventScroll: true });
     }
 
@@ -3084,11 +3074,30 @@
             setFilter('', '');
         }
         showView('rooms');
-        spotlight = { room: card.dataset.room ?? '',
-            until: Date.now() + SPOTLIGHT_MS };
+        spotlight(card, card.dataset.room);
+    }
+
+    /**
+     * Brings a card into view and picks it out, alone, for a moment.
+     *
+     * @param {HTMLElement} card - The card.
+     * @param {string} [room] - The room, for a room's card, which stays picked out when drawn anew.
+     * @returns {void}
+     */
+    function spotlight(card: HTMLElement, room = ''): void {
+        const unspot = () => {
+            spotlitRoom = '';
+            document.querySelectorAll('.spotlight').forEach(node => node.classList.remove('spotlight'));
+        };
+
+        clearTimeout(spotlightTimer);
+        unspot();
+        spotlitRoom = room;
         card.classList.add('spotlight');
+        spotlightTimer = setTimeout(unspot, SPOTLIGHT_MS);
         card.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-            block: 'center' });
+            block: 'center',
+            inline: 'nearest' });
     }
 
     /**
@@ -3365,7 +3374,7 @@
         card.dataset.open = String(room.open);
         card.dataset.search = [ room.name, ...room.occupants.map(o => o.identity?.name || o.displayName || '') ]
             .join(' ').toLowerCase();
-        if (spotlight.room === room.name && Date.now() < spotlight.until) {
+        if (spotlitRoom === room.name) {
             card.classList.add('spotlight');
         }
         head.appendChild(el('span', undefined, 'tile')).appendChild(icon(KINDS.find(k => k[0] === room.kind)?.[2] ?? 'door'));
