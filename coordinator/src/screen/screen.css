@@ -391,6 +391,7 @@ button.att-open:hover { background: var(--surface-2); }
 .badge.uq-appointment[data-appointment='unreadable'] { background: var(--warn-soft); color: var(--warn); }
 .uq-action { position: relative; }
 button.uq-go { min-height: 2.2rem; padding: .15rem .8rem; }
+button.uq-join { min-height: 2.2rem; padding: .15rem .8rem; }
 .uq-clinics {
     background: var(--surface);
     border: 1px solid var(--line-strong);
@@ -540,6 +541,9 @@ button.uq-go { min-height: 2.2rem; padding: .15rem .8rem; }
 /* The card's one action is tinted, not solid: a column of solid blue squares would be the loudest thing on the page. */
 button.card-go.primary { background: var(--accent-soft); color: var(--accent); flex: none; min-height: 2.2rem; padding: 0; width: 2rem; }
 button.card-go.primary:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+/* Joining the patient's room is quieter than the card's action, which sends the patient on (ADR 0024). */
+button.card-join { background: transparent; border-color: transparent; color: var(--muted); flex: none; min-height: 2.2rem; padding: 0; width: 2rem; }
+button.card-join:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
 .card-badges { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .45rem; }
 .card-badges:empty { display: none; }
 .card-badges .badge { border-radius: 6px; max-width: 100%; overflow-wrap: anywhere; padding: 0 .45rem; white-space: normal; }
@@ -583,6 +587,7 @@ button.card-open {
 .sheet-eyebrow { color: var(--muted); font-size: .88rem; font-weight: 600; }
 button.sheet-hn { font-size: 1.6rem; font-weight: 700; line-height: 1.3; }
 .sheet-close { flex: none; padding: 0; width: 2.4rem; }
+.sheet-join { flex: none; margin-left: auto; }
 .sheet-alerts { display: grid; gap: .4rem; }
 .sheet-alert { align-items: flex-start; border-radius: var(--radius-sm); display: flex; font-size: .92rem; font-weight: 600; gap: .5rem; padding: .5rem .75rem; }
 .sheet-alert .i { flex: none; height: 1.1rem; margin-top: .15rem; width: 1.1rem; }
@@ -794,6 +799,7 @@ button.step-pick:hover { background: var(--surface-2); }
 .room-title h4 { font-size: 1rem; font-variant-numeric: tabular-nums; line-height: 1.3; overflow-wrap: anywhere; }
 .kind-name { color: var(--muted); font-size: .88rem; }
 .badges { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+button.room-join { flex: none; min-height: 2rem; padding: .1rem .7rem; }
 
 /* Badges */
 .badge {

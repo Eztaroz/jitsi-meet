@@ -151,6 +151,11 @@
     const UNRECORDED = 'ไม่ได้บันทึกหลักฐาน';
     const UNRECORDED_HINT = 'ผู้บันทึกของห้องนี้หยุดทำงาน และไม่มีผู้บันทึกอื่นว่าง';
     const NOT_IN_ROOM = 'คนไข้ไม่อยู่ในห้อง';
+    // Why the service would not let the coordinator join a room (ADR 0024).
+    const JOIN_REFUSALS: Record<string, string> = {
+        'not_a_patients_room': 'ห้องนี้ไม่ใช่ห้องของผู้ป่วย',
+        'patient_absent': 'ผู้ป่วยไม่อยู่ในห้องแล้ว'
+    };
     const OUTCOME_ICONS: Record<string, string> = { cancelled: 'x',
         done: 'check',
         failed: 'alert',
@@ -269,7 +274,7 @@
     }
 
     interface IResult {
-        body: { error?: string; reason?: string; state?: string; };
+        body: { error?: string; reason?: string; state?: string; token?: string; };
         status: number;
     }
 
@@ -1141,7 +1146,7 @@
         card.dataset.hn = hn;
         wait.append(icon('clock'), el('span', undefined, 'wait'));
         card.append(el('b', hn, 'uq-hn'), wait, el('span', undefined, 'badge uq-appointment'),
-            createQueueAction(hn, go));
+            joinButton(hn, 'uq-join secondary'), createQueueAction(hn, go));
 
         return card;
     }
@@ -1586,8 +1591,10 @@
 
             return column;
         }));
+        // A column with patients shares the width, up to a card's comfortable width: a lone column stretched across
+        // the screen pushes a card's wait and action far from its HN.
         list.style.gridTemplateColumns = STAGES
-            .map(([ id ]) => queues[id]?.length ? 'minmax(14rem, 1fr)' : '2.8rem')
+            .map(([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : '2.8rem')
             .join(' ');
         ticketNodes.forEach((_, key) => drawn.has(key) || ticketNodes.delete(key));
 
@@ -1692,7 +1699,7 @@
         });
         const end = el('span', undefined, 'card-end');
 
-        end.append(wait, go);
+        end.append(wait, joinButton(entry.hn || '', 'card-join', true), go);
         line.append(el('span', undefined, 'position'), hn, end);
         face.append(open, line, el('div', undefined, 'card-badges'));
         ticket.appendChild(face);
@@ -1727,8 +1734,9 @@
         // A card in trouble wears the same red bar as one that has waited too long.
         ticket.dataset.trouble = String(unrecorded || noDoctor || nhso === 'unavailable');
 
-        // A patient who is not in their room is to be passed over: their card is greyed.
+        // A patient who is not in their room is to be passed over: their card is greyed, and their room not joined.
         ticket.dataset.notInRoom = String(notInRoom);
+        find<HTMLButtonElement>('.card-join').hidden = notInRoom || !entry.hn;
         face.classList.toggle('suggested', Boolean(entry.suggested));
 
         // Staff of a station are with the patient: they are at that station, whatever their stage's queue says.
@@ -1961,7 +1969,7 @@
         close.appendChild(icon('x'));
         close.addEventListener('click', () => closeDetail());
         title.append(el('span', 'ผู้ป่วย HN', 'sheet-eyebrow'), hn);
-        top.append(title, close);
+        top.append(title, joinButton(entry.hn || '', 'sheet-join secondary'), close);
         head.append(top, el('div', undefined, 'sheet-alerts'), createMeter(), el('dl', undefined, 'facts'));
 
         // The second click of a double click would send the patient on twice.
@@ -2013,6 +2021,7 @@
         const { doctor } = entry;
 
         drawRoomAlerts(sheet.querySelector('.sheet-alerts') as HTMLElement, entry);
+        (sheet.querySelector('.sheet-join') as HTMLButtonElement).hidden = roomTroubles(entry).notInRoom || !entry.hn;
         updateMeter(sheet.querySelector('.meter') as HTMLElement, entry.waitedSeconds);
         drawFacts(sheet.querySelector('.facts') as HTMLElement, entry, index, doctor);
         updateStepper(sheet);
@@ -2619,6 +2628,89 @@
     }
 
     /**
+     * Joins a patient's room as staff, in a tab of its own (ADR 0024). The tab is named by the room, so that a second
+     * click on the same patient brings that tab forward instead of joining a second time.
+     *
+     * The tab is opened at once, in the click, since a browser blocks one opened after waiting for the service. The
+     * meeting is on the screen's own site, behind the same web server (ADR 0008), so the tab can be read.
+     *
+     * @param {string} hn - The patient's HN, which names their room.
+     * @param {HTMLButtonElement} trigger - The button that asked, held down until the answer.
+     * @returns {void}
+     */
+    function joinRoom(hn: string, trigger: HTMLButtonElement): void {
+        const path = `/${encodeURIComponent(hn)}`;
+        // Lowercased as the meeting's room names are, so that every button of one room finds the same tab.
+        const tab = window.open('', `room-${hn.toLowerCase()}`);
+
+        if (!tab) {
+            say('เบราว์เซอร์บล็อกการเปิดแท็บใหม่: อนุญาต pop-up ของหน้านี้แล้วลองอีกครั้ง', 'error');
+
+            return;
+        }
+
+        let inRoom: boolean;
+
+        try {
+            inRoom = tab.location.href !== 'about:blank'
+                && decodeURIComponent(tab.location.pathname).toLowerCase() === `/${hn}`.toLowerCase();
+        } catch {
+            // Somewhere the screen cannot read: left alone.
+            inRoom = true;
+        }
+        if (inRoom) {
+            tab.focus();
+
+            return;
+        }
+
+        // The meeting has no business with the screen's own tab, nor its token.
+        tab.opener = null;
+        say();
+        hold(trigger, act(`/rooms/${encodeURIComponent(hn)}/join`, {}), result => {
+            if (failed(result) || !result.body.token) {
+                tab.close();
+                say(result.status === 409
+                    ? `เข้าห้อง ${hn} ไม่ได้: ${JOIN_REFUSALS[result.body.error ?? ''] || result.body.error}`
+                    : 'ติดต่อระบบไม่ได้ เข้าห้องไม่สำเร็จ', 'error');
+
+                return;
+            }
+            // With the microphone and camera on, as one who comes to attend to the patient (ADR 0024). Said in the
+            // hash, as a move does: jitsi-meet reads it there or from the browser's saved settings, not config.js.
+            tab.location.replace(`${location.origin}${path}?jwt=${encodeURIComponent(result.body.token)}`
+                + '#config.startWithAudioMuted=false&config.startWithVideoMuted=false');
+        });
+    }
+
+    /**
+     * Makes the button that joins a patient's room.
+     *
+     * @param {string} hn - The patient's HN.
+     * @param {string} className - The button's class.
+     * @param {boolean} iconOnly - Whether it shows its icon only, its words left to its label.
+     * @returns {HTMLButtonElement}
+     */
+    function joinButton(hn: string, className: string, iconOnly = false): HTMLButtonElement {
+        const join = iconOnly ? el('button', undefined, className) : button('เข้าห้อง', className, 'video');
+
+        if (iconOnly) {
+            join.type = 'button';
+            join.appendChild(icon('video'));
+        }
+        join.title = 'เข้าห้องของผู้ป่วยในแท็บใหม่';
+        join.setAttribute('aria-label', `เข้าห้องของ ${hn} ในแท็บใหม่`);
+        join.addEventListener('click', event => {
+            // The second click of a double click would ask again before the tab has left about:blank.
+            if (event.detail < 2) {
+                joinRoom(hn, join);
+            }
+        });
+
+        return join;
+    }
+
+    /**
      * Puts an encounter in a stage.
      *
      * @param {Object} entry - The encounter's entry in its queue.
@@ -2793,6 +2885,9 @@
             badges.appendChild(badge);
         }
         head.appendChild(badges);
+        if (room.kind === 'patient' && isPatientIn(room)) {
+            head.appendChild(joinButton(room.name, 'room-join secondary'));
+        }
         card.appendChild(head);
         if (unstarted) {
             const start = button('เริ่ม encounter', 'start-encounter primary', 'play');

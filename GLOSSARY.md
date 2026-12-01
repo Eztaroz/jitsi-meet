@@ -189,7 +189,7 @@ _Avoid_: Feedback, review, rating
 ### Moves
 
 **Coordinator**:
-The hospital person who, from one central place, watches a center's encounters and steers them: changes their stage, sets their doctor, sends questionnaires, and decides which room each participant should be in. A center may have several.
+The hospital person who, from one central place, watches a center's encounters and steers them: changes their stage, sets their doctor, sends questionnaires, and decides which room each participant should be in. A coordinator may also join a patient's own room themselves, as staff, to attend to the patient. A center may have several.
 _Avoid_: Admin, dispatcher, operator
 
 **Coordinator account**:
@@ -198,4 +198,4 @@ _Avoid_: User, login, allowlist
 
 **Move**:
 Sending one staff member from the room they are in to another room, on a coordinator's or the hospital's system's instruction, or their own when they call the next patient or finish with one. Patients are never moved.
-_Avoid_: Transfer, redirect, send to room
+_Avoid_: Transfer, redirect, send to room, join

@@ -421,6 +421,25 @@ export function createScreenRoutes({ act, screen, service, sso }: {
 
                 return;
             }
+            // Joining needs the coordinator's name as well as their id, so it is the screen's own, not the hospital
+            // system's (ADR 0024).
+            const joining = req.method === 'POST' ? /^\/rooms\/([^/]+)\/join$/u.exec(route) : null;
+
+            if (joining) {
+                let room;
+
+                try {
+                    room = decodeURIComponent(joining[1]);
+                } catch {
+                    throw new HttpError(400, 'bad room name');
+                }
+
+                const { refused, token: joinToken } = await service.joinRoom(coordinator, room);
+
+                send(res, refused ? 409 : 200, refused ? { error: refused } : { token: joinToken });
+
+                return;
+            }
             if (!await act(req, res, route, coordinator.id)) {
                 throw new HttpError(404, 'not found');
             }

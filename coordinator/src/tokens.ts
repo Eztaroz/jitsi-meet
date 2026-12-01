@@ -6,6 +6,12 @@ import { backendSafeRoomName } from './roomName.ts';
 import type { IRoleMarkers, Role } from './rooms.ts';
 
 /**
+ * How long a destination token lasts: long enough to enter the room, and of no use later. A coordinator joining a
+ * patient's room from the screen gets a token of the same lifetime (ADR 0024).
+ */
+export const DESTINATION_TOKEN_MS = 5 * 60_000;
+
+/**
  * Builds the claims of a destination token.
  *
  * @param {Object} options - Options.
