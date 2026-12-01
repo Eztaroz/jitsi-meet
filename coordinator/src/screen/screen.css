@@ -167,7 +167,12 @@ button.stat:hover { background: var(--surface-2); }
  * It carries a warning while the HIS cannot be read.
  */
 .stat[data-tone='appt'] { --tone: #0b5f6b; --tone-soft: #d8f0f2; }
-button#stat-appt { border: 1px solid transparent; border-radius: 12px; margin: 0 .35rem; padding: .3rem .8rem .3rem .35rem; }
+button#stat-appt {
+    border: 1px solid transparent;
+    border-radius: 12px;
+    margin: 0 .35rem;
+    padding: .3rem .8rem .3rem .35rem;
+}
 button#stat-appt:hover { background: var(--surface-2); border-color: var(--line-strong); }
 button#stat-appt:focus-visible { box-shadow: var(--ring); outline: 0; }
 button#stat-appt[data-stale='true'] { grid-template-columns: auto auto auto; }
@@ -181,7 +186,9 @@ button#stat-appt[aria-expanded='true'] {
 }
 button#stat-appt[aria-expanded='true']:focus-visible { box-shadow: var(--ring); }
 button#stat-appt[aria-expanded='true'] > .i { background: var(--tone); color: var(--on-accent); }
-button#stat-appt[aria-expanded='true'] strong, button#stat-appt[aria-expanded='true'] .stat-label { color: var(--tone); }
+button#stat-appt[aria-expanded='true'] strong, button#stat-appt[aria-expanded='true'] .stat-label {
+    color: var(--tone);
+}
 /* The header stays above the popup's backdrop, and in view where it would have scrolled away. */
 .topbar[data-popup='true'] { position: sticky; z-index: 41; }
 .topbar [inert] { opacity: .35; }
@@ -222,10 +229,31 @@ button#stat-appt[aria-expanded='true'] strong, button#stat-appt[aria-expanded='t
     z-index: 3;
 }
 .ap-head .count { white-space: nowrap; }
-#appts-note { align-items: center; color: var(--muted); display: flex; font-size: .88rem; gap: .4rem; justify-self: start; margin: 0; }
-#appts-note[data-stale='true'] { background: var(--warn-soft); border-radius: var(--radius-sm); color: var(--warn); font-weight: 600; padding: .4rem .7rem; }
+#appts-note {
+    align-items: center;
+    color: var(--muted);
+    display: flex;
+    font-size: .88rem;
+    gap: .4rem;
+    justify-self: start;
+    margin: 0;
+}
+#appts-note[data-stale='true'] {
+    background: var(--warn-soft);
+    border-radius: var(--radius-sm);
+    color: var(--warn);
+    font-weight: 600;
+    padding: .4rem .7rem;
+}
 #appts-close { grid-column: 3; }
-.ap-legend { color: var(--muted); display: flex; flex-wrap: wrap; font-size: .88rem; gap: .3rem .6rem; padding-bottom: .7rem; }
+.ap-legend {
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    font-size: .88rem;
+    gap: .3rem .6rem;
+    padding-bottom: .7rem;
+}
 .ap-hour {
     border-top: 1px solid var(--line);
     display: grid;
@@ -237,7 +265,14 @@ button#stat-appt[aria-expanded='true'] strong, button#stat-appt[aria-expanded='t
 .ap-label { font-variant-numeric: tabular-nums; font-weight: 700; padding-top: .2rem; }
 .ap-label small { color: var(--muted); display: block; font-size: .8rem; font-weight: 500; }
 .ap-hour[data-past='true'] .ap-label > span { color: var(--faint); }
-.ap-chips { align-content: flex-start; align-items: center; display: flex; flex-wrap: wrap; gap: .4rem; min-height: 2.6rem; }
+.ap-chips {
+    align-content: flex-start;
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem;
+    min-height: 2.6rem;
+}
 .ap-empty { color: var(--muted); font-size: .85rem; }
 /* The labels and chips lie over the line at the current time, which would else strike them through. */
 .ap-label > *, .ap-chips > * { position: relative; z-index: 1; }
@@ -251,7 +286,14 @@ button#stat-appt[aria-expanded='true'] strong, button#stat-appt[aria-expanded='t
     gap: .4rem;
     padding: .15rem .65rem .15rem .4rem;
 }
-button.ap-chip { cursor: default; font-weight: 400; max-width: 100%; min-height: 2rem; text-align: left; white-space: normal; }
+button.ap-chip {
+    cursor: default;
+    font-weight: 400;
+    max-width: 100%;
+    min-height: 2rem;
+    text-align: left;
+    white-space: normal;
+}
 button.ap-chip:active { transform: none; }
 button.ap-chip[data-go='true'] { cursor: pointer; }
 button.ap-chip[data-go='true']:hover { border-color: var(--accent); }
@@ -262,7 +304,10 @@ button.ap-chip[data-go='true']:hover { border-color: var(--accent); }
 .ap-chip[data-state='done'] .ap-dot { background: var(--ok); }
 .ap-time { font-variant-numeric: tabular-nums; font-weight: 700; }
 .ap-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
-button.ap-chip[data-late='true'] { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+button.ap-chip[data-late='true'] {
+    background: var(--danger-soft);
+    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
 .ap-late { color: var(--danger); font-size: .85rem; font-weight: 700; white-space: nowrap; }
 button.ap-chip[data-state='done'] { opacity: .5; }
 .ap-now { border-top: 2px solid var(--danger); left: 0; pointer-events: none; position: absolute; right: 0; }
@@ -1189,7 +1234,15 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     .segmented button { flex: 1 1 auto; padding-inline: 8px; }
     .move, .occupant > .badge.moving { margin-left: 0; padding-left: 0; }
     /* The popup keeps to the device's size, even where something on the board makes the page wider than it. */
-    #appts { bottom: auto; grid-template-columns: minmax(0, calc(100vw - 1rem)); height: 100vh; height: 100dvh; justify-content: start; padding-inline: .5rem; padding-bottom: .5rem; }
+    #appts {
+        bottom: auto;
+        grid-template-columns: minmax(0, calc(100vw - 1rem));
+        height: 100vh;
+        height: 100dvh;
+        justify-content: start;
+        padding-inline: .5rem;
+        padding-bottom: .5rem;
+    }
     #appts-panel { padding-inline: .7rem; }
     .ap-head { grid-template-columns: minmax(0, 1fr) auto; }
     #appts-note { grid-column: 1 / -1; grid-row: 2; }

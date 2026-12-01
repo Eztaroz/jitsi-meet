@@ -16,7 +16,7 @@ import type { IRoom } from './rooms.ts';
 import { type ICoordinator, type ICoordinatorAuth, SignInError, verifyCoordinator } from './screenAuth.ts';
 import { isSessionToken, signSession, verifySession } from './screenSession.ts';
 import type { IStore } from './store.ts';
-import { telemedFigures } from './telemed.ts';
+import { type ITelemedState, telemedFigures } from './telemed.ts';
 import { todayFigures } from './today.ts';
 
 /** The files of the coordinator screen, read once. */
@@ -109,6 +109,11 @@ function screenTelemed(service: CoordinatorService, rooms: IRoom[]) {
     };
 }
 
+/** What the list gives of each telemed appointment, which names a patient: nothing else of it is sent. */
+const LISTED_FIELDS = [
+    'card', 'clinic', 'doctorCode', 'hn', 'lateMinutes', 'name', 'stage', 'status', 'time'
+] as const satisfies readonly (keyof ITelemedState)[];
+
 /**
  * Returns the list the screen's popup shows of today's telemed appointments (ADR 0026), each with whose it is. The
  * screen asks for it only while the popup is open.
@@ -124,9 +129,9 @@ function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?:
     return today && {
         appointments: today.appointments
             .filter(a => !clinic || a.clinic === clinic)
-            .map(({ card, clinic: id, doctorCode, hn, lateMinutes, name, stage, status, time }) => {
-                return { card, clinic: id, doctorCode, hn, lateMinutes, name, stage, status, time };
-            }),
+            .map(a => Object.fromEntries(LISTED_FIELDS.map(field => [ field, a[field] ]))),
+        // How long, rather than when: the desk's clock may be wrong.
+        endsInMs: today.endsAt.getTime() - Date.now(),
         everyMinutes: service.telemedEveryMinutes(),
         failed: today.failed,
         readAt: today.readAt

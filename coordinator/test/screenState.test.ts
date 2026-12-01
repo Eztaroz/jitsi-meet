@@ -124,8 +124,8 @@ describe('the state of the coordinator screen', () => {
      * @param {string} [his.dir] - The store's directory, to start again on what an earlier service kept.
      * @returns {Promise<void>}
      */
-    async function open(layout: ILayout, { appointments, dayAppointments, dir = mkdtempSync(join(tmpdir(), 'screen-state-')), nhso,
-        patients = [] }: {
+    async function open(layout: ILayout, { appointments, dayAppointments,
+        dir = mkdtempSync(join(tmpdir(), 'screen-state-')), nhso, patients = [] }: {
         appointments?: IAppointmentSource; dayAppointments?: IDayAppointmentSource; dir?: string; nhso?: INhsoChecker;
         patients?: string[];
     } = {}): Promise<void> {
@@ -416,7 +416,11 @@ describe('the state of the coordinator screen', () => {
         const NOW = new Date('2026-12-01T03:00:00Z');
         const TELEMED_LAYOUT: ILayout = {
             centers: [ {
-                clinics: [ { hisCodes: [ 'GYN', 'GY2' ], id: 'gyn' }, { hisCodes: [ 'MED' ], id: 'med' }, { id: 'walk-in' } ],
+                clinics: [
+                    { hisCodes: [ 'GYN', 'GY2' ], id: 'gyn' },
+                    { hisCodes: [ 'MED' ], id: 'med' },
+                    { id: 'walk-in' }
+                ],
                 id: 'c1',
                 stations: []
             } ]
@@ -450,7 +454,8 @@ describe('the state of the coordinator screen', () => {
 
         afterEach(() => mock.timers.reset());
 
-        it('counts the appointments of each clinic, all outstanding while nobody has come, and says when they were read', async () => {
+        it('counts the appointments of each clinic, all outstanding while nobody has come, and says when they '
+            + 'were read', async () => {
             booked = [ appointment('9000001'), appointment('9000002', 'GY2'), appointment('9000003', 'MED') ];
             await openAndRead();
 
@@ -465,7 +470,8 @@ describe('the state of the coordinator screen', () => {
             });
         });
 
-        it('does not count an appointment as outstanding once its encounter started by hand at its clinic', async () => {
+        it('does not count an appointment as outstanding once its encounter started by hand at its '
+            + 'clinic', async () => {
             booked = [ appointment('abc1'), appointment('9000002') ];
             await openAndRead();
 
@@ -479,7 +485,8 @@ describe('the state of the coordinator screen', () => {
             booked = [ appointment('9000001', 'GY2') ];
             await open(TELEMED_LAYOUT, {
                 appointments: {
-                    appointments: async () => [ { clinicCode: 'GY2', date: '2026-12-01', doctorCode: 205, time: '11:00' } ]
+                    appointments: async () =>
+                        [ { clinicCode: 'GY2', date: '2026-12-01', doctorCode: 205, time: '11:00' } ]
                 },
                 dayAppointments: his,
                 patients: [ '9000001' ]
@@ -573,7 +580,8 @@ describe('the state of the coordinator screen', () => {
             assert.equal((await state()).telemed?.clinics.gyn.late, 3);
         });
 
-        it('takes the clinic of a code the HIS writes in another case, and leaves out a code no clinic has', async () => {
+        it('takes the clinic of a code the HIS writes in another case, and leaves out a code no clinic '
+            + 'has', async () => {
             booked = [ appointment('9000001', 'gy2'), appointment('9000002', 'XXX') ];
             await openAndRead();
 
@@ -679,7 +687,8 @@ describe('the state of the coordinator screen', () => {
             assert.equal(response.status, 200);
 
             return await response.json() as {
-                appointments: Record<string, unknown>[]; everyMinutes?: number; failed: boolean; readAt?: string;
+                appointments: Record<string, unknown>[]; endsInMs: number; everyMinutes?: number; failed: boolean;
+                readAt?: string;
             };
         }
 
@@ -691,7 +700,8 @@ describe('the state of the coordinator screen', () => {
 
         afterEach(() => mock.timers.reset());
 
-        it('names each patient with their appointment and where it stands, and says when the day was read', async () => {
+        it('names each patient with their appointment and where it stands, and says when the day was '
+            + 'read', async () => {
             booked = [ appointment('9000001', 'GYN', '09:00'), appointment('9000002', 'MED', null) ];
             await openAndRead();
 
@@ -708,6 +718,7 @@ describe('the state of the coordinator screen', () => {
                     },
                     { clinic: 'med', doctorCode: 205, hn: '9000002', name: 'Test 9000002', status: 'absent' }
                 ],
+                endsInMs: 14 * 3600_000,
                 failed: false,
                 readAt: NOW.toISOString()
             });
@@ -720,6 +731,16 @@ describe('the state of the coordinator screen', () => {
             assert.deepEqual((await list('med')).appointments.map(a => a.hn), [ '9000001', '9000003' ]);
             assert.deepEqual((await list('gyn')).appointments.map(a => a.hn), [ '9000002' ]);
             assert.deepEqual((await list()).appointments.map(a => a.hn), [ '9000001', '9000002', '9000003' ]);
+        });
+
+        it('says how long until the day of its names is over, for the screen to drop them then', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+
+            mock.timers.tick(5 * 60_000);
+
+            // Midnight in Bangkok is 14 hours after the 10:00 the day was read at.
+            assert.equal((await list()).endsInMs, (14 * 3600_000) - (5 * 60_000));
         });
 
         it('says how often the HIS is read', async () => {
@@ -773,7 +794,8 @@ describe('the state of the coordinator screen', () => {
             assert.equal((await list()).appointments[0].stage, 'waiting');
         });
 
-        it('gives the card of an open encounter at another clinic, whether or not the patient is in their room', async () => {
+        it('gives the card of an open encounter at another clinic, whether or not the patient is in their '
+            + 'room', async () => {
             booked = [ appointment('9000001'), appointment('9000002') ];
             await openAndRead([ '9000001' ]);
 
