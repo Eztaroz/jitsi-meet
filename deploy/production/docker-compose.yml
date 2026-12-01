@@ -305,6 +305,7 @@ services:
             # itself, from the appointments script on a host allowed to read the HIS (ADR 0019, ADR 0023). Empty,
             # encounters start from the screen.
             COORDINATOR_HIS_SECRET: ${COORDINATOR_HIS_SECRET:-}
+            COORDINATOR_HIS_TOKEN_ISSUER: ${COORDINATOR_HIS_TOKEN_ISSUER:-telemed-coordinator}
             COORDINATOR_HIS_URL: ${COORDINATOR_HIS_URL:-}
             COORDINATOR_ISSUER_KEYS: /etc/coordinator/issuer-keys
             # The state is kept in SQLite in COORDINATOR_DATA_DIR, unless the hospital's database team has made a schema for it

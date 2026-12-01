@@ -242,7 +242,8 @@ describe('the settings', () => {
         const his = { COORDINATOR_HIS_SECRET: 's'.repeat(32), COORDINATOR_HIS_URL: url };
 
         assert.equal(loadConfig(env()).his, undefined);
-        assert.deepEqual(loadConfig(env(his)).his, { secret: 's'.repeat(32), timeoutMs: 10_000, url });
+        assert.deepEqual(loadConfig(env(his)).his, { issuer: 'telemed-coordinator', secret: 's'.repeat(32), timeoutMs: 10_000, url });
+        assert.equal(loadConfig(env({ ...his, COORDINATOR_HIS_TOKEN_ISSUER: 'tele-meet' })).his?.issuer, 'tele-meet');
         assert.equal(loadConfig(env({ ...his, COORDINATOR_HIS_TIMEOUT_SECONDS: '3' })).his?.timeoutMs, 3000);
         assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_SECRET: '' })), /COORDINATOR_HIS_SECRET must be set/u);
         assert.throws(() => loadConfig(env({ ...his, COORDINATOR_HIS_SECRET: 'short' })), /at least 32 characters/u);
