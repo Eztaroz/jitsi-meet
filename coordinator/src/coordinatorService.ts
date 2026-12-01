@@ -38,6 +38,7 @@ import {
 import type { IRecorderBot } from './recorderBot.ts';
 import { backendSafeRoomName } from './roomName.ts';
 import {
+    type IClinic,
     type ILayout,
     type IOccupant,
     type IRoleMarkers,
@@ -68,9 +69,10 @@ import {
     step
 } from './rules.ts';
 import { type StoreChange, diffState } from './stateChanges.ts';
-import { type IConsultation, type IMoveRecord, type IStore, newMoveRecord } from './store.ts';
+import { type IConsultation, type IMoveRecord, type IStore, type ITelemedDay, newMoveRecord } from './store.ts';
 import { type ISurvey, type ISurveyAnswers, placeSurvey, surveysCsv } from './surveys.ts';
 import { type ITeam, describeTeams, stationsAt } from './teams.ts';
+import { type ITelemedState, telemedStates } from './telemed.ts';
 import { DESTINATION_TOKEN_MS, destinationClaims } from './tokens.ts';
 import { type IVideoPlayer, VideoPlayerUnavailableError } from './videoPlayer.ts';
 import { HEARTBEAT_MS } from './workerRegistry.ts';
@@ -304,6 +306,9 @@ export class CoordinatorService {
     private _checkingWaiting = false;
     private _telemedWatch?: NodeJS.Timeout;
     private _readingTelemed = false;
+
+    /** The stored copy of a day's telemed appointments, kept in memory until the next read or sweep changes it. */
+    private _telemedCopy?: ITelemedDay & { day: string; };
 
     /**
      * When this process first saw each patient who waits in their own room without an encounter, by room. Nothing
@@ -908,8 +913,52 @@ export class CoordinatorService {
                 this._opts.store.replaceTelemedDay(day, appointments, new Date());
             }
         } finally {
+            this._telemedCopy = undefined;
             this._readingTelemed = false;
         }
+    }
+
+    /**
+     * Today's telemed appointments, each with where it stands, from the stored copy: the screen asks every few seconds,
+     * so the database is asked only after the copy has changed. Nothing without the HIS's script for them, or with no
+     * clinic that has `hisCodes`.
+     *
+     * @param {IRoom[]} rooms - The rooms now, from `rooms()`.
+     * @returns {Object|undefined} The appointments, when the day was last read and whether the last read failed.
+     */
+    telemedToday(rooms: IRoom[]): (Omit<ITelemedDay, 'appointments'> & { appointments: ITelemedState[]; }) | undefined {
+        if (!this._opts.dayAppointments || !this._hisCodes().length) {
+            return undefined;
+        }
+
+        const day = localDate(new Date(), this._opts.timeZone);
+
+        if (this._telemedCopy?.day !== day) {
+            this._telemedCopy = { ...this._opts.store.telemedDay(day), day };
+        }
+
+        const { appointments, failed, readAt } = this._telemedCopy;
+
+        return {
+            appointments: telemedStates(appointments, {
+                clinics: this._clinics(),
+                encounters: this._state.encounters,
+                now: new Date(),
+                rooms,
+                timeZone: this._opts.timeZone
+            }),
+            failed,
+            readAt
+        };
+    }
+
+    /**
+     * Every center's clinics.
+     *
+     * @returns {IClinic[]}
+     */
+    private _clinics(): IClinic[] {
+        return this._opts.layout.centers.flatMap(c => c.clinics ?? []);
     }
 
     /**
@@ -918,7 +967,7 @@ export class CoordinatorService {
      * @returns {string[]}
      */
     private _hisCodes(): string[] {
-        return this._opts.layout.centers.flatMap(c => c.clinics ?? []).flatMap(c => c.hisCodes ?? []);
+        return this._clinics().flatMap(c => c.hisCodes ?? []);
     }
 
     /**
@@ -928,6 +977,8 @@ export class CoordinatorService {
      * @returns {void}
      */
     private _deleteEarlierTelemedDays(): void {
+        // An earlier day's names must not stay in memory either.
+        this._telemedCopy = undefined;
         try {
             this._opts.store.deleteTelemedDaysBefore(localDate(new Date(), this._opts.timeZone));
         } catch (error) {
@@ -1920,7 +1971,7 @@ export class CoordinatorService {
      * @returns {Object[]}
      */
     clinics(): { id: string; name: string; }[] {
-        return this._opts.layout.centers.flatMap(c => c.clinics ?? []).map(({ id, name }) => ({ id, name: name ?? id }));
+        return this._clinics().map(({ id, name }) => ({ id, name: name ?? id }));
     }
 
     /**

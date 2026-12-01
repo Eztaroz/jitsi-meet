@@ -313,8 +313,20 @@
         rooms: IRoom[];
         stages: { id: string; name: string; }[];
         teams: ITeam[];
+
+        /** Today's telemed appointments in figures (ADR 0026); none while the service does not read them. */
+        telemed?: ITelemed;
         videoCatalogue?: { id: string; title: string; }[];
         videos?: { encounterId: string; video: string; }[];
+    }
+
+    /** Today's telemed appointments of each clinic, and how fresh the copy they are counted from is. */
+    interface ITelemed {
+        clinics: Record<string, { inRoom: number; late: number; outstanding: number; total: number; }>;
+        failed: boolean;
+
+        /** When the day was last read from the HIS; none before the day's first read. */
+        readAt?: string;
     }
 
     /** How the day is going, as the service counts it. */
@@ -782,6 +794,51 @@
             active.map(stage => `${stage[1]} ${inStage(stage[0])}`).join(' · '));
         figure('stat-rooms', open.length, `เปิด ${open.length} จาก ${state.rooms.length} ห้อง · ผู้ป่วย ${
             people('patient')} · เจ้าหน้าที่ ${people('staff')}`);
+    }
+
+    /**
+     * Draws the header's figure of today's outstanding telemed appointments, of the clinic followed or of every clinic:
+     * its hint says what they are made of, and it carries a warning while the HIS cannot be read.
+     *
+     * @param {Object|undefined} telemed - What the state says of them; without it there is no figure.
+     * @returns {void}
+     */
+    function drawAppointments(telemed?: ITelemed): void {
+        const figure = $('stat-appt');
+
+        figure.hidden = !telemed;
+        if (!telemed) {
+            return;
+        }
+
+        const { clinics, failed: unreadable, readAt } = telemed;
+        const sum = { inRoom: 0,
+            late: 0,
+            outstanding: 0,
+            total: 0 };
+
+        for (const [ id, of ] of Object.entries(clinics)) {
+            if (!CLINIC_SHOWN || id === CLINIC_SHOWN) {
+                sum.inRoom += of.inRoom;
+                sum.late += of.late;
+                sum.outstanding += of.outstanding;
+                sum.total += of.total;
+            }
+        }
+
+        // Before the day's first read there is nothing to count: a zero would say that nobody is waited for.
+        const hint = readAt
+            ? [ `นัด telemed วันนี้ ${sum.total}`, `ยังไม่เข้าห้อง ${sum.outstanding - sum.inRoom}`,
+                `อยู่ในห้องแต่ยังไม่เริ่ม ${sum.inRoom}`, `สาย ${sum.late}` ]
+            : [ 'ยังไม่มีข้อมูลนัดของวันนี้จาก HIS' ];
+
+        if (unreadable) {
+            hint.push(readAt ? `อ่าน HIS ไม่ได้ (ข้อมูลเมื่อ ${clockTime(readAt)})` : 'อ่าน HIS ไม่ได้');
+        }
+        setText($('stat-outstanding'), readAt ? String(sum.outstanding) : '–');
+        figure.title = hint.join(' · ');
+        figure.dataset.stale = String(unreadable);
+        (figure.querySelector('.stat-stale') as HTMLElement).hidden = !unreadable;
     }
 
     /**
@@ -1313,8 +1370,8 @@
     }
 
     /**
-     * Draws the clinic filter, and below it the board with the patients of the clinic picked, or of every clinic. The
-     * header's figures and everything else stay the center's.
+     * Draws the clinic filter, and below it the board with the patients of the clinic picked, or of every clinic. So
+     * does the header's figure of appointments; its other figures and everything else stay the center's.
      *
      * @param {Object} state - The state.
      * @returns {void}
@@ -1325,6 +1382,7 @@
         // A clinic kept from before that the center no longer has shows all of them.
         CLINIC_SHOWN = state.clinics.some(c => c.id === clinicPick) ? clinicPick : '';
         drawClinicFilter(state);
+        drawAppointments(state.telemed);
 
         const shown = (entries: IQueueEntry[]) =>
             CLINIC_SHOWN ? entries.filter(e => e.clinic === CLINIC_SHOWN) : entries;

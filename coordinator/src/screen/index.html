@@ -57,6 +57,13 @@
                     <strong id="stat-waiting">0</strong>
                     <span class="stat-label">รอคิว</span>
                 </div>
+                <!-- Today's outstanding telemed appointments (ADR 0026), shown only while the service reads them. -->
+                <button id="stat-appt" type="button" class="stat" data-tone="appt" hidden>
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-calendar"/></svg>
+                    <strong id="stat-outstanding">–</strong>
+                    <span class="stat-label">นัดรอรับบริการ</span>
+                    <span class="stat-stale" role="img" aria-label="อ่าน HIS ไม่ได้" hidden><svg class="i" aria-hidden="true" focusable="false"><use href="#i-alert"/></svg></span>
+                </button>
                 <div class="stat" data-tone="accent">
                     <svg class="i" aria-hidden="true" focusable="false"><use href="#i-stethoscope"/></svg>
                     <strong id="stat-active">0</strong>
