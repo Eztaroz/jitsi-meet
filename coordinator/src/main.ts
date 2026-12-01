@@ -114,6 +114,8 @@ const issuer = config.screen && {
     keyFor: keyLookup(config.screen.keys)
 };
 const api = createApi({
+    // The image's build, which the night pipeline checks in the health check (ADR 0025).
+    build: process.env.COORDINATOR_BUILD?.trim(),
     holdsLock: () => store.holdsActive(),
     pipelineSecret: config.pipelineSecret,
     screen: issuer && config.screen && { ...issuer, marker: config.screen.marker },

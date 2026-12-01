@@ -104,7 +104,7 @@ describe('the API while the database cannot be written', () => {
             timeZone: 'UTC',
             token: { audience: 'jitsi', issuer: 'coordinator', subject: 'meet' }
         });
-        server = createApi({ holdsLock: () => holds, secret: SECRET, service });
+        server = createApi({ build: 'abcdef01', holdsLock: () => holds, secret: SECRET, service });
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
         base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     });
@@ -173,8 +173,8 @@ describe('the API while the database cannot be written', () => {
         assert.equal(service.state.encounters[0].stage, 'waiting');
     });
 
-    it('says in its health whether it holds the active lock', async () => {
-        assert.deepEqual((await call('GET', '/health')).body, { active: true, openEncounters: 0, status: 'ok' });
+    it('says in its health whether it holds the active lock, and which build it runs', async () => {
+        assert.deepEqual((await call('GET', '/health')).body, { active: true, build: 'abcdef01', openEncounters: 0, status: 'ok' });
 
         holds = false;
 
