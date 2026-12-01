@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
-import { HisAppointments, HisError, type IAppointment, type IHisConfig, appointmentKey, appointmentsFrom } from '../src/his.ts';
+import {
+    HisAppointments,
+    HisError,
+    type IAppointment,
+    type IHisConfig,
+    appointmentKey,
+    appointmentsFrom,
+    hisToken
+} from '../src/his.ts';
 import { localDate } from '../src/midnight.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
@@ -261,14 +269,14 @@ describe('the HIS appointments lookup', () => {
         const sql = (/\$APPOINTMENTS_SQL = ([^;]+);/u.exec(script)?.[1] ?? '').replace(/'\s*\.\s*'/gu, '');
 
         assert.ok(sql.startsWith('\'SELECT DATE_FORMAT(DATE_AP, \\\'%Y-%m-%d\\\') AS date_ap, TIME_AP AS time_ap, '
-            + 'CODE_AP AS code_ap, C_DOCT AS c_doct FROM Appoint '), sql);
+            + 'CODE_AP AS code_ap, C_DOCT AS c_doct FROM Mydata.Appoint '), sql);
         assert.doesNotMatch(sql, /PNAME|\*/u);
         assert.match(sql, /WHERE HN = \? AND DATE_AP = \? /u);
 
-        // The settings in the repository are empty: the filled file lives on the host only.
-        for (const name of [ 'HIS_HOST', 'HIS_USER', 'HIS_PASSWORD', 'SHARED_SECRET' ]) {
-            assert.match(script, new RegExp(`^\\$${name} = '';$`, 'mu'), name);
-        }
+        // The secret in the repository is empty: the filled file lives on the host only. The database's password is in
+        // the host's config.php, never in the script.
+        assert.match(script, /^\$JWT_SECRET = '';$/mu);
+        assert.doesNotMatch(script, /passw(or)?d\s*=/iu);
     });
 
     it('turns rows into appointments, trimming the HIS\'s padded codes', () => {
@@ -309,7 +317,27 @@ describe('the HIS appointments lookup', () => {
 });
 
 describe('the appointments script, as the service asks it (ADR 0023)', () => {
-    const CONFIG: IHisConfig = { secret: 'x'.repeat(32), timeoutMs: 1000, url: 'https://his-bridge.internal/appointments.php' };
+    const CONFIG: IHisConfig = {
+        issuer: 'telemed-coordinator',
+        secret: 'x'.repeat(32),
+        timeoutMs: 1000,
+        url: 'https://his-bridge.internal/appointments.php'
+    };
+
+    /**
+     * Checks a token as the script does, and gives its claims.
+     *
+     * @param {string|null} token - The token.
+     * @returns {Object}
+     */
+    function claimsOf(token: string | null): Record<string, unknown> {
+        const [ header, claims, signature ] = (token ?? '').split('.');
+
+        assert.deepEqual(JSON.parse(Buffer.from(header, 'base64url').toString()), { alg: 'HS256', typ: 'JWT' });
+        assert.equal(signature, createHmac('sha256', CONFIG.secret).update(`${header}.${claims}`).digest('base64url'));
+
+        return JSON.parse(Buffer.from(claims, 'base64url').toString());
+    }
 
     /**
      * A stand-in for the script.
@@ -318,12 +346,13 @@ describe('the appointments script, as the service asks it (ADR 0023)', () => {
      * @returns {Object} The fetch, and what it was asked.
      */
     function fakeScript(answer: () => Response | Promise<Response>) {
-        const asked: { body?: string; init?: RequestInit; secret: string | null; url: string; }[] = [];
+        const asked: { authorization: string | null; body?: string; init?: RequestInit; token: string | null; url: string; }[] = [];
         const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
             asked.push({
+                authorization: new Headers(init?.headers).get('authorization'),
                 body: init?.body?.toString(),
                 init,
-                secret: new Headers(init?.headers).get('x-coordinator-secret'),
+                token: new Headers(init?.headers).get('x-coordinator-token'),
                 url: String(input)
             });
 
@@ -334,11 +363,14 @@ describe('the appointments script, as the service asks it (ADR 0023)', () => {
     }
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
+    // As the host's scripts answer: `{statusCode, data}`.
+    const answered = (appointments: unknown) => json({ data: { appointments }, statusCode: 200 });
+
     it('posts the HN in the body with the secret, and reads the rows as appointments', async () => {
-        const { asked, fetchFn } = fakeScript(() => json({ appointments: [
+        const { asked, fetchFn } = fakeScript(() => answered([
             { 'c_doct': 205, 'code_ap': 'GY ', 'date_ap': '2026-11-25', 'time_ap': '09:30' },
             { 'c_doct': '7', 'code_ap': 'MED', 'date_ap': '2026-11-25', 'time_ap': null }
-        ] }));
+        ]));
 
         assert.deepEqual(await new HisAppointments(CONFIG, fetchFn).appointments('12/345', '2026-11-25'), [
             { clinicCode: 'GY', date: '2026-11-25', doctorCode: 205, time: '09:30' },
@@ -348,13 +380,28 @@ describe('the appointments script, as the service asks it (ADR 0023)', () => {
         assert.equal(asked[0].url, CONFIG.url);
         assert.equal(asked[0].init?.method, 'POST');
         assert.equal(asked[0].init?.redirect, 'error');
-        assert.equal(asked[0].body, 'hn=12%2F345');
-        assert.equal(asked[0].secret, CONFIG.secret);
+        assert.equal(asked[0].body, '{"hn":"12/345"}');
+        assert.equal(new Headers(asked[0].init?.headers).get('content-type'), 'application/json');
+        assert.equal(asked[0].authorization, `Bearer ${asked[0].token}`);
+
+        const claims = claimsOf(asked[0].token);
+
+        assert.deepEqual(Object.keys(claims).sort(), [ 'exp', 'iat', 'iss' ]);
+        assert.equal(claims.iss, 'telemed-coordinator');
+        assert.equal(claims.exp, (claims.iat as number) + 60);
+        assert.ok(Math.abs((claims.iat as number) - (Date.now() / 1000)) < 5);
+    });
+
+    it('signs a new token for every request, with its time', () => {
+        assert.deepEqual(claimsOf(hisToken(CONFIG, new Date('2026-12-01T03:00:00Z'))),
+            { exp: 1_796_094_060, iat: 1_796_094_000, iss: 'telemed-coordinator' });
+        assert.notEqual(hisToken(CONFIG, new Date('2026-12-01T03:00:00Z')), hisToken(CONFIG, new Date('2026-12-01T03:00:01Z')));
+        assert.equal(hisToken(CONFIG).includes(CONFIG.secret), false);
     });
 
     it('keeps only the asked day\'s, when the script\'s today is another day', async () => {
         const { fetchFn } = fakeScript(() =>
-            json({ appointments: [ { 'c_doct': 1, 'code_ap': 'MED', 'date_ap': '2026-11-26', 'time_ap': '' } ] }));
+            answered([ { 'c_doct': 1, 'code_ap': 'MED', 'date_ap': '2026-11-26', 'time_ap': '' } ]));
 
         assert.deepEqual(await new HisAppointments(CONFIG, fetchFn).appointments('1', '2026-11-25'), []);
     });
@@ -362,11 +409,17 @@ describe('the appointments script, as the service asks it (ADR 0023)', () => {
     it('throws, without the HN, when the script cannot be reached, refuses, or answers something else', async () => {
         const answers: (() => Response | Promise<Response>)[] = [
             () => Promise.reject(new TypeError('fetch failed 1111111')),
-            () => json({ error: 'unauthorized' }, 401),
-            () => json({ error: 'his_unavailable' }, 503),
+            () => json({ message: 'unauthorized', statusCode: 401 }, 401),
+            () => json({ message: 'his_unavailable', statusCode: 503 }, 503),
+
+            // mysql.php's own answers: a failed connection says 500 with an HTTP 200, a failed query an empty 400.
+            () => json({ error: 'connect_error', statusCode: 500 }),
+            () => new Response('', { status: 400 }),
             () => new Response('<html>Warning</html>'),
-            () => json({ appointments: 'none' }),
-            () => json({ appointments: [ 'x' ] }),
+            () => json({ data: { appointments: [] } }),
+            () => json({ data: { appointments: 'none' }, statusCode: 200 }),
+            () => answered([ 'x' ]),
+            () => json({ appointments: [], statusCode: 200 }),
             () => json([])
         ];
 

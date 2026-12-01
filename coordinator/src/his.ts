@@ -5,11 +5,18 @@
  * (ADR 0023). The HIS has no visit number, so an appointment is known by its HN, date, clinic code and doctor code, the
  * primary key of its table.
  */
+import { createHmac } from 'node:crypto';
+
+/** How long a token for the script lasts: it is signed for one request. */
+export const HIS_TOKEN_TTL_SECONDS = 60;
 
 /** Where the appointments script is (ADR 0023). */
 export interface IHisConfig {
 
-    /** The secret the script checks, sent as `X-Coordinator-Secret`: the script's `$SHARED_SECRET`. */
+    /** The `iss` of the tokens: the script's `$JWT_ISSUER`. */
+    issuer: string;
+
+    /** The HS256 key of the tokens the script checks: the script's `$JWT_SECRET`. */
     secret: string;
 
     /** How long to wait for the script's answer. */
@@ -120,6 +127,22 @@ function isRows(body: unknown): body is Record<string, unknown>[] {
     return Array.isArray(body) && body.every(row => typeof row === 'object' && row !== null && !Array.isArray(row));
 }
 
+/**
+ * Signs the token of one request to the script: an HS256 JWT with `iss`, `iat` and an `exp` a minute later, and
+ * nothing about the patient.
+ *
+ * @param {IHisConfig} config - The key and the issuer.
+ * @param {Date} now - When it is signed.
+ * @returns {string}
+ */
+export function hisToken(config: Pick<IHisConfig, 'issuer' | 'secret'>, now = new Date()): string {
+    const encode = (part: object) => Buffer.from(JSON.stringify(part)).toString('base64url');
+    const iat = Math.floor(now.getTime() / 1000);
+    const input = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ exp: iat + HIS_TOKEN_TTL_SECONDS, iat, iss: config.issuer })}`;
+
+    return `${input}.${createHmac('sha256', config.secret).update(input).digest('base64url')}`;
+}
+
 /** Asks the appointments script on the host that may read the HIS (ADR 0023). */
 export class HisAppointments implements IAppointmentSource {
     private readonly _config: IHisConfig;
@@ -148,13 +171,20 @@ export class HisAppointments implements IAppointmentSource {
      */
     async appointments(hn: string, date: string): Promise<IAppointment[]> {
         let response: Response;
+        const token = hisToken(this._config);
 
         try {
             // The HN goes in the body, so that no access log on the way keeps it. A redirect is refused: it would
-            // carry the secret to wherever it points.
+            // carry the token to wherever it points. The token goes twice, because some PHP setups (CGI, FastCGI) do
+            // not pass Authorization to the script.
             response = await this._fetch(this._config.url, {
-                body: new URLSearchParams({ hn }),
-                headers: { accept: 'application/json', 'x-coordinator-secret': this._config.secret },
+                body: JSON.stringify({ hn }),
+                headers: {
+                    accept: 'application/json',
+                    authorization: `Bearer ${token}`,
+                    'content-type': 'application/json',
+                    'x-coordinator-token': token
+                },
                 method: 'POST',
                 redirect: 'error',
                 signal: AbortSignal.timeout(this._config.timeoutMs)
@@ -166,8 +196,18 @@ export class HisAppointments implements IAppointmentSource {
             throw new HisError(`the appointments script answered ${response.status}`);
         }
 
+        // The host's scripts answer `{statusCode, data}`, and may say 500 in the body with an HTTP 200, as its
+        // mysql.php does when it cannot connect.
         const body: unknown = await response.json().catch(() => undefined);
-        const rows = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).appointments : undefined;
+        const answer = typeof body === 'object' && body !== null ? body as { data?: unknown; statusCode?: unknown; } : {};
+
+        if (answer.statusCode !== 200) {
+            throw new HisError(`the appointments script answered statusCode ${
+                typeof answer.statusCode === 'number' ? answer.statusCode : 'none'}`);
+        }
+
+        const rows = typeof answer.data === 'object' && answer.data !== null
+            ? (answer.data as Record<string, unknown>).appointments : undefined;
 
         if (!isRows(rows)) {
             throw new HisError('the appointments script did not answer with appointments');

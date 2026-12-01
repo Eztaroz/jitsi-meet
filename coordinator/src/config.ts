@@ -150,7 +150,7 @@ export function mariaDbConfig(env: NodeJS.ProcessEnv): IMariaDbConfig {
     };
 }
 
-/** The shortest secret the appointments script takes (its `$SHARED_SECRET`). */
+/** The shortest key the appointments script takes for its JWTs (its `$JWT_SECRET`). */
 const HIS_SECRET_MIN_LENGTH = 32;
 
 /**
@@ -185,7 +185,10 @@ export function hisConfig(env: NodeJS.ProcessEnv): IHisConfig {
         throw new Error('COORDINATOR_HIS_TIMEOUT_SECONDS must be a number of seconds above 0');
     }
 
-    return { secret, timeoutMs: seconds * 1000, url };
+    // The script's $JWT_ISSUER, which it compares to the letter.
+    const issuer = env.COORDINATOR_HIS_TOKEN_ISSUER?.trim() || 'telemed-coordinator';
+
+    return { issuer, secret, timeoutMs: seconds * 1000, url };
 }
 
 /** The screen's path that AuthMedPSU sends the coordinator back to, behind the web server's prefix. */
