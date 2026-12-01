@@ -30,7 +30,7 @@ describe('the night pipeline (ADR 0017)', () => {
         assert.match(night, /stage: workers/u);
     });
 
-    it('redeploys each central stack in an image that has node, for Portainer\'s API (ADR 0021), and curl', () => {
+    it('redeploys each central stack in an image that has curl, for the webhook and the checks', () => {
         const anchor = /^\.redeploy: &redeploy\n((?: .*\n)*)/mu.exec(ci);
 
         assert.ok(anchor, 'the redeploy jobs share one image');
@@ -39,6 +39,11 @@ describe('the night pipeline (ADR 0017)', () => {
             assert.match(job(name), /\*redeploy\b/u, `${name} runs in that image`);
             assert.match(job(name), /redeploy-central\.sh/u);
         }
+    });
+
+    it('checks that production runs this commit\'s build, and not on a rollback, which runs the previous one (ADR 0025)', () => {
+        assert.match(job('central-verify'), /EXPECT_BUILD=\$\(echo "\$CI_COMMIT_SHA" \| cut -c1-8\)/u);
+        assert.ok(!job('central-rollback-redeploy').includes('EXPECT_BUILD'));
     });
 
     it('is the only job that sets ALLOW_SINGLE_RECORDER_BOT, and the by-push job does not', () => {

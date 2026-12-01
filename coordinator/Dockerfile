@@ -14,5 +14,10 @@ ENV COORDINATOR_DATA_DIR=/var/lib/coordinator
 
 USER node
 ENV NODE_ENV=production
+
+# The commit this image was built from (the pipeline passes it): the health check names it, so that the night pipeline can
+# tell the new build is the one running (ADR 0025).
+ARG BUILD=unknown
+ENV COORDINATOR_BUILD=$BUILD
 EXPOSE 8091
 CMD ["node", "--disable-warning=ExperimentalWarning", "src/main.ts"]

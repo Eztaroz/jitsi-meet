@@ -134,9 +134,10 @@ push to the default branch (GitLab)
   → image-web                         (on its own runner: webpack needs about 4 GB)
 22:00, a cron job calls the pipeline trigger with DEPLOY_CENTRAL=1 (every job below refuses outside 22:00-05:00)
   → deploy-stack: the test stack's webhook, then every health check, reported
-  → central-promote: :production of coordinator, prosody, web and front moves to this commit's build
-  → central-verify: the production central stack redeployed (Portainer's API, or its webhook), then every health check,
-                    2 minutes at most
+  → central-promote: :production of coordinator, prosody, web and front (and, with no worker VMs, recorder-bot and
+                     video-player) moves to this commit's build
+  → central-verify: the production central stack's webhook, then every health check, 2 minutes at most, the coordinator
+                    service reporting this commit's build among them
   → (only on a failure) central-rollback-tag, central-rollback-redeploy: :production back to the previous build, redeployed
 deploy-stack-now (by hand): the test stack, at once, at any hour
 ```
@@ -168,29 +169,36 @@ The scripts are in `scripts/ci/`; `scripts/test/run-tests.sh` tests them against
   200 and `active` (it holds the database lock); `/front-health` answers; the page and `/config.js` are served without the
   `X-Maintenance` header; Prosody's BOSH endpoint (`/http-bind`) answers; Jicofo's and the videobridge's own health checks
   answer 200; and the coordinator service can list `/rooms`. A check without its variable fails, it is never skipped.
+  `central-verify` also sets `EXPECT_BUILD` to this commit: the coordinator service's health must name that build (ADR 0025).
+  The stack's images share one `IMAGE_TAG`, so a stack pinned to another commit, or one Portainer did not redeploy, fails
+  here instead of passing every check without deploying anything.
 - **Rollback:** `promote-central.sh` records the digest `production` had (`central-previous.env`, an artifact) before it moves
-  the four images; if `central-verify` fails, `rollback-central.sh` moves `production` back and the stack is redeployed, and
+  the images; if `central-verify` fails, `rollback-central.sh` moves `production` back and the stack is redeployed, and
   the pipeline stays failed. Jicofo and the videobridge are upstream images pinned by `JITSI_IMAGE_VERSION`: the stack is one
   step, and a change of that version is rolled back by changing it in the stack's environment.
-- **Redeploy:** `redeploy-central.sh` updates the stack through Portainer's API when `<P>_PORTAINER_URL` is set
-  (`deploy/pipeline/redeployStackMain.ts`, ADR 0021): Portainer CE, which runs production, has no stack webhook. It sends
-  the stack's compose file and environment back unchanged with "re-pull images", resends its webhook and auto update (an
-  update without them turns them off), and reads the stack again to check that nothing changed. It refuses a production
-  stack whose `IMAGE_TAG` is not `production`: a pinned stack would pass without deploying anything. Otherwise it calls
-  `<P>_WEBHOOK` (Portainer Business).
-- **Set up once, on the production central stack:** `IMAGE_TAG=production`. Jicofo's and the videobridge's health ports
-  (8888, 8080) are published on `HOST_INTERNAL_IP` only; the runner must reach them there, and Portainer (9443). CI/CD
-  variables: see the header of `.gitlab-ci.yml` (for `TEST_` and `PRODUCTION_`: `URL`, `COORDINATOR_SECRET`,
-  `JICOFO_HEALTH_URL`, `JVB_HEALTH_URL`, `INSECURE`; and either `PORTAINER_URL`, `PORTAINER_TOKEN`, `STACK_ID`,
-  `PORTAINER_INSECURE`, or `PRODUCTION_WEBHOOK`).
-- **Production's Portainer user:** in Portainer, add a user (e.g. `ci-deploy`, not an administrator), give it access to
-  production's environment, and restrict the central stack's Ownership to that user and the administrators. Portainer CE
-  has no roles: the user can also manage the environment's public resources, so keep the other stacks restricted to the
-  administrators. Sign in as it, and add an access token (My account > Access tokens). Put the token in `PRODUCTION_PORTAINER_TOKEN`, Protected and Masked; the stack's id is in its address
-  (`...?id=<id>`).
+- **Redeploy:** `redeploy-central.sh` calls the stack's Portainer webhook, `<P>_WEBHOOK`, made with "re-pull images" (ADR 0025),
+  so each service follows its tag again. A `404` means Portainer knows no such webhook: it was turned off or made again, and
+  its new URL goes in the variable.
+- **Images:** without `COORDINATOR_URL` there are no worker VMs, and the recorder bot and the video player run in the central
+  stack on its `IMAGE_TAG`: their `production` tag moves and rolls back with the central images' (`CENTRAL_IMAGES` in
+  `scripts/ci/lib.sh`). With worker VMs, the workers' deployment below moves it.
+- **Set up once, for production** (Portainer UI, as an administrator; the stack's environment holds secrets, so it is not
+  changed through Portainer's API):
+  1. CI/CD variables: see the header of `.gitlab-ci.yml` (`PRODUCTION_URL`, `PRODUCTION_COORDINATOR_SECRET`,
+     `PRODUCTION_JICOFO_HEALTH_URL`, `PRODUCTION_JVB_HEALTH_URL`, `PRODUCTION_INSECURE`). Jicofo's and the videobridge's
+     health ports (8888, 8080) are published on `HOST_INTERNAL_IP` only; the runner must reach them there, and Portainer.
+  2. In one night window (updating the stack cuts every consultation): in the production stack's editor, turn on "Create a
+     Stack webhook", set `IMAGE_TAG` to the 8-character commit of the default branch's last build, and update the stack
+     with "re-pull images". Put the webhook's URL in `PRODUCTION_WEBHOOK` (Protected).
+  3. Still in the window, start the night pipeline by hand (the cron job's `curl`). It moves `production` of every image
+     to that same build, redeploys the stack (nothing new to pull) and checks that build: it passes.
+  4. Set `IMAGE_TAG` to `production` and update the stack: the same images. From then on each night's run deploys and
+     checks the night's build.
+  An update of the stack through Portainer's API without its webhook turns the webhook off, with no error: change the
+  stack in the UI.
 
-Roll back by setting `IMAGE_TAG` to a commit hash and updating the stack. The night pipeline then fails, saying the stack is
-pinned, until `IMAGE_TAG` is `production` again.
+Roll back by setting `IMAGE_TAG` to a commit hash and updating the stack. The night pipeline then fails on the coordinator
+service's build, which is not that night's, until `IMAGE_TAG` is `production` again.
 
 ## Deploying the workers (ADR 0017)
 

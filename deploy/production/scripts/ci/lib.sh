@@ -2,7 +2,15 @@
 # the crane image), which have busybox and no tzdata, so nothing here needs bash, jq or a time zone database.
 
 # The images the central stack builds (the Jitsi images jicofo and jvb are upstream's, pinned by JITSI_IMAGE_VERSION).
-CENTRAL_IMAGES=${CENTRAL_IMAGES:-"coordinator prosody web front"}
+# Without COORDINATOR_URL there are no worker VMs to deploy one at a time (ADR 0017): the recorder bot and the video player
+# run in the central stack, on its one IMAGE_TAG, so their `production` tag moves with the others' (ADR 0025).
+if [ -z "${CENTRAL_IMAGES:-}" ]; then
+    if [ -n "${COORDINATOR_URL:-}" ]; then
+        CENTRAL_IMAGES="coordinator prosody web front"
+    else
+        CENTRAL_IMAGES="coordinator prosody web front recorder-bot video-player"
+    fi
+fi
 
 log() { echo "$*"; }
 

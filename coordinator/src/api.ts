@@ -205,6 +205,8 @@ function reportTime(value: string | null, fallback: Date): Date {
  *
  * @param {Object} options - Options.
  * @param {CoordinatorService} options.service - The coordinator service.
+ * @param {string} options.build - The commit this image was built from, which the health check names, so that the night
+ * pipeline can tell the new build is the one running (ADR 0025).
  * @param {Function} options.holdsLock - Whether this instance holds the active lock, for the health check; without it
  * the instance is the only one and always active.
  * @param {ICoordinatorAuth} options.screen - How coordinators sign in with the hospital issuer's token.
@@ -214,7 +216,8 @@ function reportTime(value: string | null, fallback: Date): Date {
  * must match to send a satisfaction survey; without it there is no survey.
  * @returns {Server}
  */
-export function createApi({ holdsLock, pipelineSecret, screen, secret, service, sso, staff, survey, workers }: {
+export function createApi({ build, holdsLock, pipelineSecret, screen, secret, service, sso, staff, survey, workers }: {
+    build?: string;
     holdsLock?: () => boolean;
 
     /** The pipeline's own secret: it alone sets a worker draining; unset, nothing can (ADR 0014). */
@@ -523,6 +526,7 @@ export function createApi({ holdsLock, pipelineSecret, screen, secret, service, 
 
             send(res, active ? 200 : 503, {
                 active,
+                build: build || 'unknown',
                 openEncounters: service.state.encounters.filter(e => e.stage !== 'done').length,
                 status: active ? 'ok' : 'standby'
             });

@@ -1,8 +1,10 @@
 ---
-status: accepted
+status: superseded by ADR-0025
 ---
 
 # The pipeline redeploys a stack through Portainer's API, because Portainer CE has no stack webhook
+
+Superseded by ADR 0025: production's Portainer now runs Business Edition, and the pipeline calls its stack's webhook.
 
 ADR 0017 has the pipeline call each stack's webhook. Production's Portainer is Community Edition, and stack webhooks are a Business Edition feature, so production's stack has none. The pipeline therefore redeploys a stack through Portainer's API instead: it reads the stack and its compose file, and sends them back unchanged with "pull the images again" (`PUT /api/stacks/{id}` with `PullImage`). This is what "Update the stack" with "Re-pull image and redeploy" does in Portainer's editor. Each service then follows its tag again (`production`, ADR 0017).
 
