@@ -130,6 +130,8 @@ function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?:
         appointments: today.appointments
             .filter(a => !clinic || a.clinic === clinic)
             .map(a => Object.fromEntries(LISTED_FIELDS.map(field => [ field, a[field] ]))),
+        // How long, rather than when: the desk's clock may be wrong.
+        endsInMs: today.endsAt.getTime() - Date.now(),
         everyMinutes: service.telemedEveryMinutes(),
         failed: today.failed,
         readAt: today.readAt

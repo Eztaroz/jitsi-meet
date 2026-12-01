@@ -367,6 +367,9 @@
     /** Today's telemed appointments of the clinic followed, and how fresh they are. */
     interface IAppointmentList {
         appointments: IListedAppointment[];
+
+        /** How long, when it was asked for, until the day it is of was over. */
+        endsInMs: number;
         everyMinutes?: number;
         failed: boolean;
         readAt?: string;
@@ -431,11 +434,19 @@
     /**
      * The popup of today's telemed appointments: whether it is open, the list it last read, and whether the last
      * request for it failed. The requests are numbered, so that a late answer never replaces a newer one, nor one to
-     * an earlier opening shows at all.
+     * an earlier opening shows at all. The list is held until its day is over, by the desk's clock.
      */
-    const popup: { applied: number; asked: number; list?: IAppointmentList; open: boolean; unreadable: boolean; } = {
+    const popup: {
+        applied: number;
+        asked: number;
+        list?: IAppointmentList;
+        listEnds: number;
+        open: boolean;
+        unreadable: boolean;
+    } = {
         applied: 0,
         asked: 0,
+        listEnds: 0,
         open: false,
         unreadable: false
     };
@@ -991,14 +1002,24 @@
             return;
         }
 
+        // The names of a day that is over go, whether or not a list of the new day can be read.
+        if (popup.list && Date.now() >= popup.listEnds) {
+            popup.list = undefined;
+            drawAppointmentList();
+        }
+
         const request = ++popup.asked;
+        const askedAt = Date.now();
         const outdated = () => !popup.open || request <= popup.applied || sessionStorage.getItem(TOKEN_KEY) !== token;
         const show = (list?: IAppointmentList) => {
             if (outdated()) {
                 return;
             }
             popup.applied = request;
-            popup.list = list ?? popup.list;
+            if (list) {
+                popup.list = list;
+                popup.listEnds = askedAt + list.endsInMs;
+            }
             popup.unreadable = !list;
             drawAppointmentList();
         };

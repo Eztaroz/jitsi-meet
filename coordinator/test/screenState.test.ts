@@ -679,7 +679,8 @@ describe('the state of the coordinator screen', () => {
             assert.equal(response.status, 200);
 
             return await response.json() as {
-                appointments: Record<string, unknown>[]; everyMinutes?: number; failed: boolean; readAt?: string;
+                appointments: Record<string, unknown>[]; endsInMs: number; everyMinutes?: number; failed: boolean;
+                readAt?: string;
             };
         }
 
@@ -708,6 +709,7 @@ describe('the state of the coordinator screen', () => {
                     },
                     { clinic: 'med', doctorCode: 205, hn: '9000002', name: 'Test 9000002', status: 'absent' }
                 ],
+                endsInMs: 14 * 3600_000,
                 failed: false,
                 readAt: NOW.toISOString()
             });
@@ -720,6 +722,16 @@ describe('the state of the coordinator screen', () => {
             assert.deepEqual((await list('med')).appointments.map(a => a.hn), [ '9000001', '9000003' ]);
             assert.deepEqual((await list('gyn')).appointments.map(a => a.hn), [ '9000002' ]);
             assert.deepEqual((await list()).appointments.map(a => a.hn), [ '9000001', '9000002', '9000003' ]);
+        });
+
+        it('says how long until the day of its names is over, for the screen to drop them then', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+
+            mock.timers.tick(5 * 60_000);
+
+            // Midnight in Bangkok is 14 hours after the 10:00 the day was read at.
+            assert.equal((await list()).endsInMs, (14 * 3600_000) - (5 * 60_000));
         });
 
         it('says how often the HIS is read', async () => {

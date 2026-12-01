@@ -4,14 +4,19 @@
  */
 import { HisError, type IDayAppointmentSource } from './his.ts';
 import { log } from './log.ts';
-import { localDate } from './midnight.ts';
+import { localDate, nextMidnight } from './midnight.ts';
 import type { IClinic, IRoom } from './rooms.ts';
 import type { IEncounter } from './rules.ts';
 import type { IStore, ITelemedDay } from './store.ts';
 import { type ITelemedState, telemedStates } from './telemed.ts';
 
 /** The day's copy, with where each appointment stands now. */
-export type ITelemedToday = Omit<ITelemedDay, 'appointments'> & { appointments: ITelemedState[]; };
+export type ITelemedToday = Omit<ITelemedDay, 'appointments'> & {
+    appointments: ITelemedState[];
+
+    /** The midnight at which the day these are of ends. */
+    endsAt: Date;
+};
 
 /** What the reader works with. */
 export interface ITelemedReaderOptions {
@@ -139,7 +144,8 @@ export class TelemedReader {
      *
      * @param {IEncounter[]} encounters - The encounters.
      * @param {IRoom[]} rooms - The rooms now.
-     * @returns {Object|undefined} The appointments, when the day was last read and whether the last read failed.
+     * @returns {Object|undefined} The appointments, when their day ends, when it was last read and whether the last read
+     * failed.
      */
     today(encounters: readonly IEncounter[], rooms: readonly IRoom[]): ITelemedToday | undefined {
         const { clinics, store, timeZone } = this._opts;
@@ -159,6 +165,7 @@ export class TelemedReader {
 
         return {
             appointments: telemedStates(appointments, { clinics, encounters, now, rooms, timeZone }),
+            endsAt: nextMidnight(now, timeZone),
             failed: failed || this._failedDay === day,
             readAt
         };
