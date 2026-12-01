@@ -112,7 +112,7 @@ h1 { font-size: 1.2rem; font-weight: 700; line-height: 1.3; }
 #sign-out { padding-inline: .55rem; }
 
 /* Header figures: an icon on a tinted tile, the value over its label, split by hairlines. */
-.stats { display: flex; }
+.stats { display: flex; flex-wrap: wrap; row-gap: .6rem; }
 .stat {
     --tone: var(--accent);
     --tone-soft: var(--accent-soft);
@@ -161,6 +161,17 @@ button.stat:hover { background: var(--surface-2); }
     padding: .1rem .4rem;
 }
 .stat-stuck .i { height: .85rem; width: .85rem; }
+
+/*
+ * The figure of today's outstanding appointments is a button too, shaped as a chip so that it shows it can be pressed.
+ * It carries a warning while the HIS cannot be read.
+ */
+.stat[data-tone='appt'] { --tone: #0b5f6b; --tone-soft: #d8f0f2; }
+button#stat-appt { border: 1px solid transparent; border-radius: 12px; margin: 0 .35rem; padding: .3rem .8rem .3rem .35rem; }
+button#stat-appt:hover { background: var(--surface-2); border-color: var(--line-strong); }
+button#stat-appt:focus-visible { box-shadow: var(--ring); outline: 0; }
+button#stat-appt[data-stale='true'] { grid-template-columns: auto auto auto; }
+.stat-stale { color: var(--warn); display: inline-flex; grid-column: 3; grid-row: 1 / span 2; }
 
 /* NHSO: today's bypass state as a chip, which opens the control that declares or cancels it. */
 .nhso { position: relative; }
@@ -1061,7 +1072,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 @media (max-width: 600px) {
     main { padding: 14px 12px 80px; }
     .tagline, .live { display: none; }
-    .stats { flex-wrap: wrap; row-gap: .6rem; }
     .grid { grid-template-columns: minmax(0, 1fr); }
     .toolbar, .search { width: 100%; }
     .segmented { display: flex; width: 100%; }

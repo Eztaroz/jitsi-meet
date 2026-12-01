@@ -163,7 +163,7 @@ With `COORDINATOR_HIS_TELEMED_URL` set, the service reads every telemed appointm
 - A read that fails keeps the rows, sets `failed` in `telemed_reads`, and logs `could not read the telemed appointments from the HIS` with why, and no HN or name.
 - The rows of earlier days are deleted at midnight in `COORDINATOR_TIME_ZONE`, and again when the service starts and at each retention sweep, whether or not the reading is still on.
 
-The coordinator screen does not show them yet.
+The coordinator screen's header shows **นัดรอรับบริการ**: how many of the followed clinic's appointments are outstanding, with no encounter at their clinic that day, however it would have been started. Its hint says how many of those are not in their room, how many are, and how many are late (30 minutes past their time), and it carries a warning while the last read failed. `GET /screen/api/state` gives these as counts for each clinic, in `telemed`, with no HN or name; without the URL or any `hisCodes` there is no `telemed` and no figure. The list of appointments is not shown yet.
 
 ### The telemed appointments script
 

@@ -12,9 +12,11 @@ import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import { ProsodyUnavailableError } from './prosody.ts';
 import { describeSent } from './questionnaires.ts';
+import type { IRoom } from './rooms.ts';
 import { type ICoordinator, type ICoordinatorAuth, SignInError, verifyCoordinator } from './screenAuth.ts';
 import { isSessionToken, signSession, verifySession } from './screenSession.ts';
 import type { IStore } from './store.ts';
+import { telemedFigures } from './telemed.ts';
 import { todayFigures } from './today.ts';
 
 /** The files of the coordinator screen, read once. */
@@ -87,6 +89,24 @@ function screenEntry<T extends { encounterId: string; }>(service: CoordinatorSer
  */
 function screenRoom<T extends { name: string; }>(service: CoordinatorService, room: T) {
     return { ...room, unqueuedSeconds: service.unqueuedSeconds(room.name) };
+}
+
+/**
+ * Returns what the screen's state says of today's telemed appointments (ADR 0026): each clinic's figures and how fresh
+ * they are. The state is asked for every few seconds, so it names no patient.
+ *
+ * @param {CoordinatorService} service - The coordinator service.
+ * @param {IRoom[]} rooms - The rooms now.
+ * @returns {Object|undefined} Nothing when the appointments are not read.
+ */
+function screenTelemed(service: CoordinatorService, rooms: IRoom[]) {
+    const today = service.telemedToday(rooms);
+
+    return today && {
+        clinics: telemedFigures(today.appointments, service.clinics()),
+        failed: today.failed,
+        readAt: today.readAt
+    };
 }
 
 /** How coordinators sign in through AuthMedPSU (ADR 0022). */
@@ -406,7 +426,8 @@ export function createScreenRoutes({ act, screen, service, sso }: {
                     videoCatalogue: service.videoCatalogue().map(({ id, title }) => ({ id, title })),
                     videos: service.playingVideos(),
                     stages: service.stages().map(({ id, name }) => ({ id, name })),
-                    teams: service.teams(rooms)
+                    teams: service.teams(rooms),
+                    telemed: screenTelemed(service, rooms)
                 });
 
                 return;

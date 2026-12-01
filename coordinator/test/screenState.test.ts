@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
-import type { IAppointment, IAppointmentSource } from '../src/his.ts';
+import type { IAppointment, IAppointmentSource, IDayAppointmentSource, ITelemedAppointment } from '../src/his.ts';
 import { signToken } from '../src/jwt.ts';
 import { DatabaseError } from '../src/mariadbClient.ts';
 import type { INhsoChecker } from '../src/nhso.ts';
@@ -57,6 +57,11 @@ interface IScreenState {
     nhso: { checked: boolean; statuses: Record<string, string>; };
     queues: Record<string, IScreenEntry[]>;
     rooms: { encounterId?: string; name: string; unqueuedSeconds?: number; }[];
+    telemed?: {
+        clinics: Record<string, { inRoom: number; late: number; outstanding: number; total: number; }>;
+        failed: boolean;
+        readAt?: string;
+    };
 }
 
 /** A room as Prosody reports it, with a patient in it. */
@@ -116,9 +121,10 @@ describe('the state of the coordinator screen', () => {
      * @param {string} [his.dir] - The store's directory, to start again on what an earlier service kept.
      * @returns {Promise<void>}
      */
-    async function open(layout: ILayout, { appointments, dir = mkdtempSync(join(tmpdir(), 'screen-state-')), nhso,
+    async function open(layout: ILayout, { appointments, dayAppointments, dir = mkdtempSync(join(tmpdir(), 'screen-state-')), nhso,
         patients = [] }: {
-        appointments?: IAppointmentSource; dir?: string; nhso?: INhsoChecker; patients?: string[];
+        appointments?: IAppointmentSource; dayAppointments?: IDayAppointmentSource; dir?: string; nhso?: INhsoChecker;
+        patients?: string[];
     } = {}): Promise<void> {
         prosodyRooms = patients.map(patientIn);
 
@@ -126,6 +132,7 @@ describe('the state of the coordinator screen', () => {
         service = new CoordinatorService({
             appointments,
             auditKey: 'audit-key',
+            dayAppointments,
             layout,
             nhso,
             prosody: { rooms: async () => ({ rooms: prosodyRooms }), sendMove: async () => undefined } as unknown as Prosody,
@@ -396,6 +403,234 @@ describe('the state of the coordinator screen', () => {
             close();
             await open(LAYOUT, { patients: [ '4444444' ] });
             assert.equal(await waitedIn('4444444'), 0);
+        });
+    });
+
+    describe('of the telemed appointments of today (ADR 0026)', () => {
+        /** 10:00 on 1 December in Bangkok. */
+        const NOW = new Date('2026-12-01T03:00:00Z');
+        const TELEMED_LAYOUT: ILayout = {
+            centers: [ {
+                clinics: [ { hisCodes: [ 'GYN', 'GY2' ], id: 'gyn' }, { hisCodes: [ 'MED' ], id: 'med' }, { id: 'walk-in' } ],
+                id: 'c1',
+                stations: []
+            } ]
+        };
+        const NONE = { inRoom: 0, late: 0, outstanding: 0, total: 0 };
+
+        let booked: ITelemedAppointment[];
+        let his: IDayAppointmentSource;
+
+        const appointment = (hn: string, clinicCode = 'GYN', time: string | null = '11:00'): ITelemedAppointment =>
+            ({ clinicCode, doctorCode: 205, hn, name: `Test ${hn}`, ...time ? { time } : {} });
+
+        /**
+         * Opens the screen and has the service read the day's appointments.
+         *
+         * @param {string[]} [patients] - The HNs of the patients waiting in their own room.
+         * @returns {Promise<void>}
+         */
+        async function openAndRead(patients: string[] = []): Promise<void> {
+            await open(TELEMED_LAYOUT, { dayAppointments: his, patients });
+            await service.readTelemedAppointments();
+        }
+
+        const figuresByClinic = async () => (await state()).telemed?.clinics;
+
+        beforeEach(() => {
+            mock.timers.enable({ apis: [ 'Date' ], now: NOW });
+            booked = [];
+            his = { dayAppointments: async () => booked };
+        });
+
+        afterEach(() => mock.timers.reset());
+
+        it('counts the appointments of each clinic, all outstanding while nobody has come, and says when they were read', async () => {
+            booked = [ appointment('9000001'), appointment('9000002', 'GY2'), appointment('9000003', 'MED') ];
+            await openAndRead();
+
+            assert.deepEqual((await state()).telemed, {
+                clinics: {
+                    'gyn': { ...NONE, outstanding: 2, total: 2 },
+                    'med': { ...NONE, outstanding: 1, total: 1 },
+                    'walk-in': NONE
+                },
+                failed: false,
+                readAt: NOW.toISOString()
+            });
+        });
+
+        it('does not count an appointment as outstanding once its encounter started by hand at its clinic', async () => {
+            booked = [ appointment('abc1'), appointment('9000002') ];
+            await openAndRead();
+
+            // The HN as a room's name is written, whatever its case.
+            await start('ABC1', { clinic: 'gyn' });
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn, { ...NONE, outstanding: 1, total: 2 });
+        });
+
+        it('counts the encounter started from the appointment as serving it', async () => {
+            booked = [ appointment('9000001', 'GY2') ];
+            await open(TELEMED_LAYOUT, {
+                appointments: {
+                    appointments: async () => [ { clinicCode: 'GY2', date: '2026-12-01', doctorCode: 205, time: '11:00' } ]
+                },
+                dayAppointments: his,
+                patients: [ '9000001' ]
+            });
+            await service.readTelemedAppointments();
+            await service.checkWaitingPatients();
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn, { ...NONE, total: 1 });
+        });
+
+        it('serves both of a patient\'s appointments at one clinic with one encounter', async () => {
+            booked = [ appointment('9000001', 'GYN', '09:00'), appointment('9000001', 'GY2', '14:00') ];
+            await openAndRead();
+            await start('9000001', { clinic: 'gyn' });
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn, { ...NONE, total: 2 });
+        });
+
+        it('does not serve an appointment with an encounter at another clinic, or at none', async () => {
+            booked = [ appointment('9000001'), appointment('9000002') ];
+            await openAndRead();
+            await start('9000001', { clinic: 'med' });
+            await start('9000002');
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn, { ...NONE, outstanding: 2, total: 2 });
+        });
+
+        it('does not serve an appointment with an encounter of another day, even one still open', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+
+            // 23:59 the day before, in the service's time zone.
+            mock.timers.setTime(Date.parse('2026-11-30T16:59:00Z'));
+            await start('9000001', { clinic: 'gyn' });
+            mock.timers.setTime(NOW.getTime());
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn, { ...NONE, outstanding: 1, total: 1 });
+        });
+
+        /** Where the service says each appointment stands; the screen's state carries only the counts. */
+        const standing = async () => service.telemedToday(await service.rooms())?.appointments
+            .map(({ hn, lateMinutes, stage, status }) => [ hn, status, stage, lateMinutes ]);
+
+        it('tells apart not in their room yet, in their room, in a stage and done', async () => {
+            booked = [ appointment('9000001'), appointment('9000002'), appointment('9000003'), appointment('9000004') ];
+            await openAndRead([ '9000002', '9000003' ]);
+            await service.changeStage(await start('9000003', { clinic: 'gyn' }), 'intake', 'coord-1');
+            await service.changeStage(await start('9000004', { clinic: 'gyn' }), 'done', 'coord-1');
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn,
+                { inRoom: 1, late: 0, outstanding: 2, total: 4 });
+            assert.deepEqual(await standing(), [
+                [ '9000001', 'absent', undefined, undefined ],
+                [ '9000002', 'in_room', undefined, undefined ],
+                [ '9000003', 'serving', 'intake', undefined ],
+                [ '9000004', 'done', undefined, undefined ]
+            ]);
+        });
+
+        it('counts a patient in their room with an encounter at another clinic only as in their room', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead([ '9000001' ]);
+            await start('9000001', { clinic: 'med' });
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn, { inRoom: 1, late: 0, outstanding: 1, total: 1 });
+        });
+
+        it('marks an outstanding appointment late from 30 minutes past its time, and none without a time', async () => {
+            // It is 10:00.
+            booked = [
+                appointment('9000001', 'GYN', '09:30'),
+                appointment('9000002', 'GYN', '09:31'),
+                appointment('9000003', 'GYN', '08:00'),
+                appointment('9000004', 'GYN', '08:00'),
+                appointment('9000005', 'GYN', null)
+            ];
+            await openAndRead([ '9000003' ]);
+            await start('9000004', { clinic: 'gyn' });
+
+            assert.deepEqual((await state()).telemed?.clinics.gyn, { inRoom: 1, late: 2, outstanding: 4, total: 5 });
+            assert.deepEqual((await standing())?.map(([ hn, , , lateMinutes ]) => [ hn, lateMinutes ]), [
+                [ '9000001', 30 ],
+                [ '9000002', undefined ],
+                [ '9000003', 120 ],
+                [ '9000004', undefined ],
+                [ '9000005', undefined ]
+            ]);
+
+            mock.timers.tick(60_000);
+
+            assert.equal((await state()).telemed?.clinics.gyn.late, 3);
+        });
+
+        it('takes the clinic of a code the HIS writes in another case, and leaves out a code no clinic has', async () => {
+            booked = [ appointment('9000001', 'gy2'), appointment('9000002', 'XXX') ];
+            await openAndRead();
+
+            assert.deepEqual(await figuresByClinic(),
+                { 'gyn': { ...NONE, outstanding: 1, total: 1 }, 'med': NONE, 'walk-in': NONE });
+        });
+
+        it('names no patient in the state\'s summary', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+
+            assert.doesNotMatch(JSON.stringify((await state()).telemed), /9000001|Test/u);
+        });
+
+        it('keeps the figures of the last copy, and says so, when the HIS cannot be read', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+            await state();
+            his.dayAppointments = async () => {
+                throw new Error('down');
+            };
+            mock.timers.tick(5 * 60_000);
+            await service.readTelemedAppointments();
+
+            const { telemed } = await state();
+
+            assert.equal(telemed?.failed, true);
+            assert.equal(telemed?.readAt, NOW.toISOString());
+            assert.equal(telemed?.clinics.gyn.total, 1);
+        });
+
+        it('follows each new read', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+            await state();
+            booked = [ appointment('9000001'), appointment('9000002') ];
+            await service.readTelemedAppointments();
+
+            assert.equal((await state()).telemed?.clinics.gyn.total, 2);
+        });
+
+        it('shows nothing of yesterday\'s copy once the day has turned', async () => {
+            // 23:59 in the service's time zone.
+            mock.timers.setTime(Date.parse('2026-12-01T16:59:00Z'));
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+            await state();
+            mock.timers.tick(2 * 60_000);
+
+            assert.deepEqual((await state()).telemed,
+                { clinics: { 'gyn': NONE, 'med': NONE, 'walk-in': NONE }, failed: false });
+        });
+
+        it('carries no summary without the script for it, or without a clinic that has HIS codes', async () => {
+            await open(TELEMED_LAYOUT);
+
+            assert.equal('telemed' in await state(), false);
+
+            close();
+            await open(LAYOUT, { dayAppointments: his });
+
+            assert.equal('telemed' in await state(), false);
         });
     });
 
