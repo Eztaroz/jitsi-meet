@@ -47,6 +47,12 @@ export interface IConfig {
      */
     his?: IHisConfig;
 
+    /**
+     * The script that answers with the day's telemed appointments, asked every `everyMs` when
+     * `COORDINATOR_HIS_TELEMED_URL` is set (ADR 0026). Unset, they are not read.
+     */
+    hisTelemed?: IHisConfig & { everyMs: number; };
+
     /** The center, its stations and each station's lounge (`COORDINATOR_ROOMS_FILE`). */
     layout: ILayout;
 
@@ -154,23 +160,24 @@ export function mariaDbConfig(env: NodeJS.ProcessEnv): IMariaDbConfig {
 const HIS_SECRET_MIN_LENGTH = 32;
 
 /**
- * Reads where the appointments script is (ADR 0023): the service may not connect to the HIS's database, so it asks a
- * script on a host that may.
+ * Reads where one of the HIS's scripts is (ADR 0023): the service may not connect to the HIS's database, so it asks
+ * scripts on a host that may. They share the secret, the issuer and the timeout.
  *
- * @param {NodeJS.ProcessEnv} env - The environment, with `COORDINATOR_HIS_URL` set.
+ * @param {NodeJS.ProcessEnv} env - The environment, with the script's URL set.
+ * @param {string} urlName - The variable of the script's URL.
  * @returns {IHisConfig}
  */
-export function hisConfig(env: NodeJS.ProcessEnv): IHisConfig {
-    const url = required(env, 'COORDINATOR_HIS_URL');
+export function hisConfig(env: NodeJS.ProcessEnv, urlName = 'COORDINATOR_HIS_URL'): IHisConfig {
+    const url = required(env, urlName);
     let protocol: string;
 
     try {
         protocol = new URL(url).protocol;
     } catch {
-        throw new Error('COORDINATOR_HIS_URL must be an absolute URL');
+        throw new Error(`${urlName} must be an absolute URL`);
     }
     if (protocol !== 'https:' && protocol !== 'http:') {
-        throw new Error('COORDINATOR_HIS_URL must be an http or https URL');
+        throw new Error(`${urlName} must be an http or https URL`);
     }
 
     const secret = required(env, 'COORDINATOR_HIS_SECRET');
@@ -189,6 +196,29 @@ export function hisConfig(env: NodeJS.ProcessEnv): IHisConfig {
     const issuer = env.COORDINATOR_HIS_TOKEN_ISSUER?.trim() || 'telemed-coordinator';
 
     return { issuer, secret, timeoutMs: seconds * 1000, url };
+}
+
+/** A day: reading the day's appointments less often than that would never read some days. */
+const HIS_EVERY_MINUTES_MAX = 24 * 60;
+
+/**
+ * Reads where the script of the day's telemed appointments is, and how often to ask it (ADR 0026).
+ *
+ * @param {NodeJS.ProcessEnv} env - The environment, with `COORDINATOR_HIS_TELEMED_URL` set.
+ * @returns {Object}
+ */
+function hisTelemedConfig(env: NodeJS.ProcessEnv): NonNullable<IConfig['hisTelemed']> {
+    const config = hisConfig(env, 'COORDINATOR_HIS_TELEMED_URL');
+
+    // Compose passes an unset variable as empty.
+    const minutes = Number(env.COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES?.trim() || 5);
+
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > HIS_EVERY_MINUTES_MAX) {
+        throw new Error('COORDINATOR_HIS_APPOINTMENTS_EVERY_MINUTES must be a whole number of minutes, from 1 to '
+            + `${HIS_EVERY_MINUTES_MAX}`);
+    }
+
+    return { ...config, everyMs: minutes * 60_000 };
 }
 
 /** The screen's path that AuthMedPSU sends the coordinator back to, behind the web server's prefix. */
@@ -294,6 +324,7 @@ function buildConfig(env: NodeJS.ProcessEnv): IConfig {
             : undefined,
         timeZone: loadTimeZone(env.COORDINATOR_TIME_ZONE?.trim()),
         ...env.COORDINATOR_HIS_URL?.trim() ? { his: hisConfig(env) } : {},
+        ...env.COORDINATOR_HIS_TELEMED_URL?.trim() ? { hisTelemed: hisTelemedConfig(env) } : {},
         layout: loadLayout(env.COORDINATOR_ROOMS_FILE?.trim()),
         prosodyUrl: required(env, 'COORDINATOR_PROSODY_URL').replace(/\/+$/u, ''),
         recorderBots: workerSecretsFile ? [] : workers.recorderBots ?? [ {

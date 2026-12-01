@@ -2,6 +2,7 @@
  * Keeps the coordinator service's state in MariaDB (ADR 0015), behind the same interface as the SQLite store.
  */
 import type { IAuditEntry } from './audit.ts';
+import type { ITelemedAppointment } from './his.ts';
 import { DatabaseError, MariaDbClient } from './mariadbClient.ts';
 import type { IStatement, StatementResult } from './mariadbWorker.ts';
 import { applyMigrations } from './migrations.ts';
@@ -17,13 +18,17 @@ import {
     type IMoveRecord,
     type IStore,
     type ISweepResult,
+    type ITelemedAppointmentRow,
+    type ITelemedDay,
+    type ITelemedReadRow,
     auditOfRow,
     bypassDayOfRow,
     consultationOfRow,
     coordinatorAccountOfRow,
     encounterOfRow,
     moveOfRow,
-    surveyOfRow
+    surveyOfRow,
+    telemedDayOfRows
 } from './store.ts';
 import type { ISurvey } from './surveys.ts';
 
@@ -481,6 +486,65 @@ export class MariaDbStore implements IStore {
 
         return Object.fromEntries(tables.map(([ key ], i) => [ key, 'affectedRows' in results[i] ? results[i].affectedRows : 0 ])) as
             ISweepResult;
+    }
+
+    /**
+     * Replaces the copy of a day's telemed appointments, in one transaction.
+     *
+     * @param {string} day - The day, as `YYYY-MM-DD`.
+     * @param {ITelemedAppointment[]} appointments - What was read, in order.
+     * @param {Date} readAt - When.
+     * @returns {void}
+     */
+    replaceTelemedDay(day: string, appointments: ITelemedAppointment[], readAt: Date): void {
+        this._client.batch([
+            { params: [ day ], sql: 'DELETE FROM telemed_appointments WHERE day = ?' },
+            ...appointments.map(a => {
+                return {
+                    params: [ day, a.hn, a.name, a.time ?? null, a.clinicCode, a.doctorCode ],
+                    sql: 'INSERT INTO telemed_appointments (day, hn, name, time, clinic_code, doctor_code) VALUES (?, ?, ?, ?, ?, ?)'
+                };
+            }),
+            { params: [ day, readAt.toISOString() ], sql: 'REPLACE INTO telemed_reads (day, read_at, failed) VALUES (?, ?, 0)' }
+        ]);
+    }
+
+    /**
+     * Notes that the last read of a day failed.
+     *
+     * @param {string} day - The day.
+     * @returns {void}
+     */
+    noteTelemedReadFailed(day: string): void {
+        this._client.query('INSERT INTO telemed_reads (day, read_at, failed) VALUES (?, NULL, 1) '
+            + 'ON DUPLICATE KEY UPDATE failed = 1', [ day ]);
+    }
+
+    /**
+     * Reads the copy of a day.
+     *
+     * @param {string} day - The day.
+     * @returns {ITelemedDay}
+     */
+    telemedDay(day: string): ITelemedDay {
+        return telemedDayOfRows(
+            this._client.select<ITelemedAppointmentRow>('SELECT * FROM telemed_appointments WHERE day = ? ORDER BY id', [ day ]),
+            this._client.select<ITelemedReadRow>('SELECT * FROM telemed_reads WHERE day = ?', [ day ])[0]);
+    }
+
+    /**
+     * Deletes every day before a day.
+     *
+     * @param {string} day - The first day to keep.
+     * @returns {number} How many appointments.
+     */
+    deleteTelemedDaysBefore(day: string): number {
+        const [ , appointments ] = this._client.batch([
+            { params: [ day ], sql: 'DELETE FROM telemed_reads WHERE day < ?' },
+            { params: [ day ], sql: 'DELETE FROM telemed_appointments WHERE day < ?' }
+        ]);
+
+        return 'affectedRows' in appointments ? appointments.affectedRows : 0;
     }
 
     /**

@@ -15,7 +15,13 @@ import {
     unrecordedEntry,
     videoEntry
 } from './audit.ts';
-import { type IAppointment, type IAppointmentSource, appointmentKey } from './his.ts';
+import {
+    HisError,
+    type IAppointment,
+    type IAppointmentSource,
+    type IDayAppointmentSource,
+    appointmentKey
+} from './his.ts';
 import { signToken } from './jwt.ts';
 import { log } from './log.ts';
 import { localDate, nextMidnight } from './midnight.ts';
@@ -242,6 +248,9 @@ export class CoordinatorService {
         /** The HIS, read for each waiting patient's appointments today (ADR 0019). Unset, it is not read. */
         appointments?: IAppointmentSource;
         auditKey: string;
+
+        /** The HIS, read for the day's telemed appointments (ADR 0026). Unset, it is not read for them. */
+        dayAppointments?: IDayAppointmentSource;
         layout: ILayout;
 
         /** The recorder bots that have fallen silent; their consultations are taken over (ADR 0016). Unset, none are. */
@@ -293,6 +302,8 @@ export class CoordinatorService {
     private readonly _appointmentChecks = new Map<string, { at: number; outcome?: AppointmentOutcome; }>();
     private _waitingWatch?: NodeJS.Timeout;
     private _checkingWaiting = false;
+    private _telemedWatch?: NodeJS.Timeout;
+    private _readingTelemed = false;
 
     /**
      * When this process first saw each patient who waits in their own room without an encounter, by room. Nothing
@@ -835,6 +846,94 @@ export class CoordinatorService {
         }
 
         return {};
+    }
+
+    /**
+     * Reads the day's telemed appointments from the HIS at once and then every so often, keeping the copy that the
+     * coordinator's screen shows (ADR 0026). Without the HIS's script for them, or with no clinic that has
+     * `hisCodes`, nothing is read. Only the active instance has a service, so a standby never reads them.
+     *
+     * @param {number} everyMs - How often.
+     * @returns {void}
+     */
+    startTelemedReads(everyMs: number): void {
+        if (!this._opts.dayAppointments || !this._hisCodes().length) {
+            return;
+        }
+
+        const read = () => {
+            this.readTelemedAppointments().catch(error =>
+                log.error('could not keep the telemed appointments', { error: (error as Error).name }));
+        };
+
+        read();
+        this._telemedWatch = setInterval(read, everyMs);
+        this._telemedWatch.unref();
+    }
+
+    /**
+     * Reads today's appointments at every clinic's `hisCodes`, which are the telemed ones, and replaces the copy of
+     * today with them. When the HIS cannot be read, the copy stays and the failure is kept with it.
+     *
+     * @returns {Promise<void>}
+     */
+    async readTelemedAppointments(): Promise<void> {
+        const source = this._opts.dayAppointments;
+        const codes = this._hisCodes();
+
+        if (!source || !codes.length || this._readingTelemed) {
+            return;
+        }
+        this._readingTelemed = true;
+        try {
+            const day = localDate(new Date(), this._opts.timeZone);
+
+            // An answer that comes after midnight is of a day that is gone: its names are not kept again.
+            const stillToday = () => localDate(new Date(), this._opts.timeZone) === day;
+            let appointments;
+
+            try {
+                appointments = await source.dayAppointments(codes, day);
+            } catch (error) {
+                // A HisError's message never holds anything of a patient; another error's might.
+                log.warn('could not read the telemed appointments from the HIS',
+                    { error: (error as Error).name, reason: error instanceof HisError ? error.message : undefined });
+                if (stillToday()) {
+                    this._opts.store.noteTelemedReadFailed(day);
+                }
+
+                return;
+            }
+            if (stillToday()) {
+                this._opts.store.replaceTelemedDay(day, appointments, new Date());
+            }
+        } finally {
+            this._readingTelemed = false;
+        }
+    }
+
+    /**
+     * Every clinic's HIS clinic codes: an appointment at one of them is a telemed appointment.
+     *
+     * @returns {string[]}
+     */
+    private _hisCodes(): string[] {
+        return this._opts.layout.centers.flatMap(c => c.clinics ?? []).flatMap(c => c.hisCodes ?? []);
+    }
+
+    /**
+     * Deletes the telemed appointments of every day before today, so that no patient's name is kept longer than a day
+     * (ADR 0026). It runs whether or not they are still read.
+     *
+     * @returns {void}
+     */
+    private _deleteEarlierTelemedDays(): void {
+        try {
+            this._opts.store.deleteTelemedDaysBefore(localDate(new Date(), this._opts.timeZone));
+        } catch (error) {
+            // The next sweep tries again.
+            log.error('could not delete the telemed appointments of earlier days', { error: (error as Error).name });
+        }
     }
 
     /**
@@ -1879,6 +1978,7 @@ export class CoordinatorService {
             const delay = nextMidnight(new Date(), this._opts.timeZone).getTime() - Date.now();
 
             this._midnight = setTimeout(() => {
+                this._deleteEarlierTelemedDays();
                 this._serial(async () => this._commit(step(this._state, { at: new Date(), type: 'close_day' }).state))
                     .catch(error => log.error('could not close the day', { error: (error as Error).name }))
                     .finally(arm);
@@ -2196,6 +2296,7 @@ export class CoordinatorService {
         clearInterval(this._retention);
         clearInterval(this._takeover);
         clearInterval(this._waitingWatch);
+        clearInterval(this._telemedWatch);
         clearInterval(this._nhsoWatch);
         clearTimeout(this._midnight);
         for (const timer of this._timers.values()) {
@@ -2381,8 +2482,15 @@ export class CoordinatorService {
             }
         }).catch(error => log.error('the retention sweep failed', { error: (error as Error).name }));
 
-        sweep();
-        this._retention = setInterval(sweep, this._opts.retentionSweepMs);
+        // Earlier days' telemed appointments go at midnight; this is for a midnight the service was not running, or
+        // could not write.
+        const sweepAll = () => {
+            this._deleteEarlierTelemedDays();
+            sweep();
+        };
+
+        sweepAll();
+        this._retention = setInterval(sweepAll, this._opts.retentionSweepMs);
         this._retention.unref();
     }
 
