@@ -305,6 +305,9 @@ export class CoordinatorService {
     private _waitingWatch?: NodeJS.Timeout;
     private _checkingWaiting = false;
     private _telemedWatch?: NodeJS.Timeout;
+
+    /** How often the day's telemed appointments are read, once reading has started: the screen says it. */
+    private _telemedEveryMs?: number;
     private _readingTelemed = false;
 
     /** The stored copy of a day's telemed appointments, kept in memory until the next read or sweep changes it. */
@@ -871,6 +874,7 @@ export class CoordinatorService {
                 log.error('could not keep the telemed appointments', { error: (error as Error).name }));
         };
 
+        this._telemedEveryMs = everyMs;
         read();
         this._telemedWatch = setInterval(read, everyMs);
         this._telemedWatch.unref();
@@ -959,6 +963,15 @@ export class CoordinatorService {
      */
     private _clinics(): IClinic[] {
         return this._opts.layout.centers.flatMap(c => c.clinics ?? []);
+    }
+
+    /**
+     * How often the day's telemed appointments are read from the HIS.
+     *
+     * @returns {number|undefined} In minutes; none before reading has started.
+     */
+    telemedEveryMinutes(): number | undefined {
+        return this._telemedEveryMs === undefined ? undefined : this._telemedEveryMs / 60_000;
     }
 
     /**

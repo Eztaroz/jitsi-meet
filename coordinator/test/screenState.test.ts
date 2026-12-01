@@ -77,6 +77,9 @@ describe('the state of the coordinator screen', () => {
     let read: () => Promise<Response>;
     let store: Store;
 
+    /** Asks a route of the screen's API, signed in unless told not to. */
+    let get: (route: string, signedIn?: boolean) => Promise<Response>;
+
     /** The rooms Prosody has open now. */
     let prosodyRooms: { name: string; occupants: unknown[]; }[];
 
@@ -182,9 +185,11 @@ describe('the state of the coordinator screen', () => {
         });
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
 
-        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/screen/api/state`;
+        const api = `http://127.0.0.1:${(server.address() as AddressInfo).port}/screen/api`;
 
-        read = () => fetch(url, { headers: { authorization: `Bearer ${jwt}` } });
+        get = (route, signedIn = true) =>
+            fetch(`${api}${route}`, signedIn ? { headers: { authorization: `Bearer ${jwt}` } } : {});
+        read = () => get('/state');
         state = async () => {
             const response = await read();
 
@@ -631,6 +636,186 @@ describe('the state of the coordinator screen', () => {
             await open(LAYOUT, { dayAppointments: his });
 
             assert.equal('telemed' in await state(), false);
+        });
+    });
+
+    describe('the list of the telemed appointments of today (ADR 0026)', () => {
+        /** 10:00 on 1 December in Bangkok. */
+        const NOW = new Date('2026-12-01T03:00:00Z');
+        const LIST_LAYOUT: ILayout = {
+            centers: [ {
+                clinics: [ { hisCodes: [ 'GYN' ], id: 'gyn' }, { hisCodes: [ 'MED' ], id: 'med' } ],
+                id: 'c1',
+                stations: []
+            } ]
+        };
+
+        let booked: ITelemedAppointment[];
+        let his: IDayAppointmentSource;
+
+        const appointment = (hn: string, clinicCode = 'GYN', time: string | null = '11:00'): ITelemedAppointment =>
+            ({ clinicCode, doctorCode: 205, hn, name: `Test ${hn}`, ...time ? { time } : {} });
+
+        /**
+         * Opens the screen and has the service read the day's appointments.
+         *
+         * @param {string[]} [patients] - The HNs of the patients waiting in their own room.
+         * @returns {Promise<void>}
+         */
+        async function openAndRead(patients: string[] = []): Promise<void> {
+            await open(LIST_LAYOUT, { dayAppointments: his, patients });
+            await service.readTelemedAppointments();
+        }
+
+        /**
+         * Asks for the list, as the screen does while its popup is open.
+         *
+         * @param {string} [clinic] - The clinic followed; every clinic without it.
+         * @returns {Promise<Object>}
+         */
+        async function list(clinic = '') {
+            const response = await get(`/telemed?clinic=${clinic}`);
+
+            assert.equal(response.status, 200);
+
+            return await response.json() as {
+                appointments: Record<string, unknown>[]; everyMinutes?: number; failed: boolean; readAt?: string;
+            };
+        }
+
+        beforeEach(() => {
+            mock.timers.enable({ apis: [ 'Date' ], now: NOW });
+            booked = [];
+            his = { dayAppointments: async () => booked };
+        });
+
+        afterEach(() => mock.timers.reset());
+
+        it('names each patient with their appointment and where it stands, and says when the day was read', async () => {
+            booked = [ appointment('9000001', 'GYN', '09:00'), appointment('9000002', 'MED', null) ];
+            await openAndRead();
+
+            assert.deepEqual(await list(), {
+                appointments: [
+                    {
+                        clinic: 'gyn',
+                        doctorCode: 205,
+                        hn: '9000001',
+                        lateMinutes: 60,
+                        name: 'Test 9000001',
+                        status: 'absent',
+                        time: '09:00'
+                    },
+                    { clinic: 'med', doctorCode: 205, hn: '9000002', name: 'Test 9000002', status: 'absent' }
+                ],
+                failed: false,
+                readAt: NOW.toISOString()
+            });
+        });
+
+        it('keeps to the clinic asked for, in the order the day was read', async () => {
+            booked = [ appointment('9000001', 'MED'), appointment('9000002'), appointment('9000003', 'MED', null) ];
+            await openAndRead();
+
+            assert.deepEqual((await list('med')).appointments.map(a => a.hn), [ '9000001', '9000003' ]);
+            assert.deepEqual((await list('gyn')).appointments.map(a => a.hn), [ '9000002' ]);
+            assert.deepEqual((await list()).appointments.map(a => a.hn), [ '9000001', '9000002', '9000003' ]);
+        });
+
+        it('says how often the HIS is read', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+            service.startTelemedReads(10 * 60_000);
+
+            assert.equal((await list()).everyMinutes, 10);
+        });
+
+        it('keeps the last copy, and says the read failed, when the HIS cannot be read', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+            his.dayAppointments = async () => {
+                throw new Error('down');
+            };
+            mock.timers.tick(5 * 60_000);
+            await service.readTelemedAppointments();
+
+            const { appointments, failed, readAt } = await list();
+
+            assert.deepEqual([ appointments.length, failed, readAt ], [ 1, true, NOW.toISOString() ]);
+        });
+
+        /** Each appointment's HN, status and the card the screen can take the coordinator to. */
+        const cards = async (clinic = '') => (await list(clinic)).appointments
+            .map(({ card, hn, status }) => [ hn, status, card ]);
+
+        it('gives no card to a patient who is not in their room and has no encounter', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+
+            assert.deepEqual(await cards(), [ [ '9000001', 'absent', undefined ] ]);
+        });
+
+        it('gives a patient waiting in their room with no encounter the card of that room', async () => {
+            // The HN as the HIS writes it may differ in case from the room's name.
+            booked = [ appointment('ABC1') ];
+            await openAndRead([ 'abc1' ]);
+
+            assert.deepEqual(await cards(), [ [ 'ABC1', 'in_room', { room: 'abc1' } ] ]);
+        });
+
+        it('gives the card of the encounter that serves the appointment, with its stage', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+
+            const id = await start('9000001', { clinic: 'gyn' });
+
+            assert.deepEqual(await cards(), [ [ '9000001', 'serving', { encounterId: id } ] ]);
+            assert.equal((await list()).appointments[0].stage, 'waiting');
+        });
+
+        it('gives the card of an open encounter at another clinic, whether or not the patient is in their room', async () => {
+            booked = [ appointment('9000001'), appointment('9000002') ];
+            await openAndRead([ '9000001' ]);
+
+            const first = await start('9000001', { clinic: 'med' });
+            const second = await start('9000002', { clinic: 'med' });
+
+            assert.deepEqual(await cards('gyn'), [
+                [ '9000001', 'in_room', { encounterId: first } ],
+                [ '9000002', 'absent', { encounterId: second } ]
+            ]);
+        });
+
+        it('gives a done appointment the card its patient has now, if any', async () => {
+            booked = [ appointment('9000001'), appointment('9000002'), appointment('9000003') ];
+            await openAndRead([ '9000001', '9000003' ]);
+            for (const hn of [ '9000001', '9000002', '9000003' ]) {
+                await service.changeStage(await start(hn, { clinic: 'gyn' }), 'done', 'coord-1');
+            }
+
+            const again = await start('9000003', { clinic: 'med' });
+
+            assert.deepEqual(await cards(), [
+                [ '9000001', 'done', { room: '9000001' } ],
+                [ '9000002', 'done', undefined ],
+                [ '9000003', 'done', { encounterId: again } ]
+            ]);
+        });
+
+        it('requires a signed-in coordinator', async () => {
+            booked = [ appointment('9000001') ];
+            await openAndRead();
+
+            const response = await get('/telemed', false);
+
+            assert.equal(response.status, 401);
+            assert.doesNotMatch(await response.text(), /9000001|Test/u);
+        });
+
+        it('is not there while the appointments are not read', async () => {
+            await open(LIST_LAYOUT);
+
+            assert.equal((await get('/telemed')).status, 404);
         });
     });
 
