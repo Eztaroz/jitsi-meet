@@ -1591,8 +1591,10 @@
 
             return column;
         }));
+        // A column with patients shares the width, up to a card's comfortable width: a lone column stretched across
+        // the screen pushes a card's wait and action far from its HN.
         list.style.gridTemplateColumns = STAGES
-            .map(([ id ]) => queues[id]?.length ? 'minmax(14rem, 1fr)' : '2.8rem')
+            .map(([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : '2.8rem')
             .join(' ');
         ticketNodes.forEach((_, key) => drawn.has(key) || ticketNodes.delete(key));
 
