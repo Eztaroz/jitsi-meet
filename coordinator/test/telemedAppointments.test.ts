@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
@@ -409,5 +410,105 @@ describe('the script of the day\'s telemed appointments (ADR 0026)', () => {
         }
         assert.match(script, /^\$JWT_SECRET = '';$/mu);
         assert.doesNotMatch(script, /passw(or)?d\s*=/iu);
+    });
+});
+
+/**
+ * What stands in for the host's mysql.php: a connection whose statement gives two rows and then ends as FAKE_END says,
+ * with `null` as when every row has been read, or with `false` as when the connection is lost.
+ */
+const FAKE_MYSQL = `<?php
+class FakeStatement {
+    public $errno = 0;
+    private $refs;
+    private $left = 2;
+    public function bind_param() { return true; }
+    public function execute() { return true; }
+    public function bind_result(&$hn, &$pname, &$time, &$code, &$doctor) {
+        $this->refs = array(&$hn, &$pname, &$time, &$code, &$doctor);
+    }
+    public function fetch() {
+        if ($this->left === 0) {
+            if (getenv('FAKE_END') === 'lost') {
+                $this->errno = 2013;
+                return false;
+            }
+            return null;
+        }
+        $this->left--;
+        $row = array('9000001', 'Test Patient', '09:30', 'GYN', 205);
+        foreach ($row as $i => $value) {
+            $this->refs[$i] = $value;
+        }
+        return true;
+    }
+    public function close() {}
+}
+class FakeConnection {
+    public $errno = 0;
+    public function query($sql) { return true; }
+    public function prepare($sql) { return new FakeStatement(); }
+}
+class mysql {
+    public function connectSQL($config) { return new FakeConnection(); }
+    public function close_sql($connection) {}
+}
+`;
+
+const NO_PHP = spawnSync('php', [ '-r', 'exit(function_exists("mysqli_report") ? 0 : 1);' ]).status !== 0
+    && 'PHP with mysqli is not installed';
+
+describe('the script of the day\'s telemed appointments, run (ADR 0026)', { skip: NO_PHP }, () => {
+    const secret = 'x'.repeat(32);
+
+    /**
+     * Runs the script as the host would for a request, on a stand-in for the HIS.
+     *
+     * @param {string} end - How the rows end: `done` or `lost`.
+     * @returns {Object} What it answered and what it logged.
+     */
+    function run(end: 'done' | 'lost') {
+        const dir = mkdtempSync(join(tmpdir(), 'his-script-'));
+        const script = readFileSync(new URL('../his-script/telemed-appointments.php', import.meta.url), 'utf8')
+            .replace('$JWT_SECRET = \'\';', () => `$JWT_SECRET = '${secret}';`)
+
+            // The command line gives a request's body on its input, which is not php://input there.
+            .replace('php://input', 'php://stdin');
+        const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+        const signed = `${part({ alg: 'HS256' })}.${
+            part({ exp: Math.floor(Date.now() / 1000) + 60, iss: 'telemed-coordinator' })}`;
+        const token = `${signed}.${createHmac('sha256', secret).update(signed).digest('base64url')}`;
+
+        writeFileSync(join(dir, 'telemed-appointments.php'), script);
+        writeFileSync(join(dir, 'config.php'),
+            "<?php $CONFIGS = array('server' => array('HIS_REPLICATION_READONLY' => array()));");
+        writeFileSync(join(dir, 'mysql.php'), FAKE_MYSQL);
+
+        const log = join(dir, 'error.log');
+        const { stdout } = spawnSync('php', [ '-d', `error_log=${log}`, join(dir, 'telemed-appointments.php') ], {
+            encoding: 'utf8',
+            env: { ...process.env, FAKE_END: end, HTTP_X_COORDINATOR_TOKEN: token, REQUEST_METHOD: 'POST' },
+            input: '{"clinicCodes":["GYN"]}'
+        });
+
+        return {
+            answer: JSON.parse(stdout) as { data?: { appointments: unknown[]; }; message?: string; statusCode: number; },
+            logged: existsSync(log) ? readFileSync(log, 'utf8') : ''
+        };
+    }
+
+    it('answers with the rows when all of them have been read', () => {
+        const { answer } = run('done');
+
+        assert.equal(answer.statusCode, 200);
+        assert.equal(answer.data?.appointments.length, 2);
+    });
+
+    it('answers that the HIS cannot be read, not with part of the day, when the rows stop short', () => {
+        const { answer, logged } = run('lost');
+
+        assert.deepEqual(answer, { message: 'his_unavailable', statusCode: 503 });
+        assert.match(logged, /could not read all the appointments \(2013\)/u);
+        assert.doesNotMatch(logged, /9000001|Test Patient/u);
     });
 });

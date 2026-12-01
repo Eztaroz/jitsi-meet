@@ -323,9 +323,16 @@ $codeAp = null;
 $cDoct = null;
 $statement->bind_result($hn, $pname, $timeAp, $codeAp, $cDoct);
 $appointments = array();
-while ($statement->fetch()) {
+while (($fetched = $statement->fetch()) === true) {
     $appointments[] = array('hn' => $hn, 'pname' => $pname, 'time_ap' => $timeAp, 'code_ap' => $codeAp,
         'c_doct' => $cDoct);
+}
+
+// null ends the rows; false is a failure, a connection lost mid-result for one. The rows read until then are not the
+// day: answered with them, the coordinator would replace its copy of the day with part of it.
+if ($fetched === false) {
+    error_log('telemed day appointments: could not read all the appointments (' . $statement->errno . ')');
+    telemed_answer(503, 'message', 'his_unavailable');
 }
 $statement->close();
 $csql->close_sql($connect);
