@@ -3,7 +3,7 @@
  */
 import type { IAuditEntry } from './audit.ts';
 import { DatabaseError, MariaDbClient } from './mariadbClient.ts';
-import type { IStatement } from './mariadbWorker.ts';
+import type { IStatement, StatementResult } from './mariadbWorker.ts';
 import { applyMigrations } from './migrations.ts';
 import type { IBypassDay } from './nhso.ts';
 import type { IState } from './rules.ts';
@@ -11,6 +11,8 @@ import type { StoreChange } from './stateChanges.ts';
 import {
     type IConsultation,
     type IConsultationRow,
+    type ICoordinatorAccount,
+    type ICoordinatorAccountRow,
     type IEncounterRow,
     type IMoveRecord,
     type IStore,
@@ -18,6 +20,7 @@ import {
     auditOfRow,
     bypassDayOfRow,
     consultationOfRow,
+    coordinatorAccountOfRow,
     encounterOfRow,
     moveOfRow,
     surveyOfRow
@@ -31,6 +34,16 @@ export interface IMariaDbConfig {
     password: string;
     port: number;
     user: string;
+}
+
+/**
+ * Whether a write changed a row.
+ *
+ * @param {StatementResult} result - What the write gave.
+ * @returns {boolean}
+ */
+function changed(result: StatementResult): boolean {
+    return 'affectedRows' in result && result.affectedRows > 0;
 }
 
 /**
@@ -325,6 +338,63 @@ export class MariaDbStore implements IStore {
         this._client.query('INSERT INTO nhso_bypass_days (day, declared_at, record) VALUES (?, ?, ?) '
             + 'ON DUPLICATE KEY UPDATE declared_at = VALUES(declared_at), record = VALUES(record)',
         [ day.day, day.declaredAt.toISOString(), JSON.stringify(day) ]);
+    }
+
+    /**
+     * Lets a staff member sign in to the coordinator screen.
+     *
+     * @param {Object} account - The staff id, when, and a name if one is known.
+     * @returns {boolean} Whether it was added.
+     */
+    addCoordinatorAccount(account: { addedAt: Date; name?: string; staffId: string; }): boolean {
+        return changed(this._client.query('INSERT IGNORE INTO coordinator_accounts (staff_id, name, added_at) VALUES (?, ?, ?)',
+            [ account.staffId, account.name ?? null, account.addedAt.toISOString() ]));
+    }
+
+    /**
+     * Reads the coordinator account of a staff id.
+     *
+     * @param {string} staffId - The staff id.
+     * @returns {ICoordinatorAccount|undefined}
+     */
+    coordinatorAccount(staffId: string): ICoordinatorAccount | undefined {
+        const [ row ] = this._client.select<ICoordinatorAccountRow>('SELECT * FROM coordinator_accounts WHERE staff_id = ?',
+            [ staffId ]);
+
+        return row && coordinatorAccountOfRow(row);
+    }
+
+    /**
+     * Reads every coordinator account.
+     *
+     * @returns {ICoordinatorAccount[]} By staff id.
+     */
+    coordinatorAccounts(): ICoordinatorAccount[] {
+        return this._client.select<ICoordinatorAccountRow>('SELECT * FROM coordinator_accounts ORDER BY staff_id')
+            .map(coordinatorAccountOfRow);
+    }
+
+    /**
+     * Notes that a coordinator signed in.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string|undefined} name - The name AuthMedPSU gave; the one kept stays when it gave none.
+     * @param {Date} at - When.
+     * @returns {void}
+     */
+    noteCoordinatorSignIn(staffId: string, name: string | undefined, at: Date): void {
+        this._client.query('UPDATE coordinator_accounts SET name = COALESCE(?, name), signed_in_at = ? WHERE staff_id = ?',
+            [ name ?? null, at.toISOString(), staffId ]);
+    }
+
+    /**
+     * Stops a staff member from signing in to the coordinator screen.
+     *
+     * @param {string} staffId - The staff id.
+     * @returns {boolean} Whether there was such an account.
+     */
+    removeCoordinatorAccount(staffId: string): boolean {
+        return changed(this._client.query('DELETE FROM coordinator_accounts WHERE staff_id = ?', [ staffId ]));
     }
 
     /**

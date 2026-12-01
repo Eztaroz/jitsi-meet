@@ -101,6 +101,56 @@ for (const backend of databases) {
         });
     });
 
+    describe(`the coordinator accounts (${backend.name})`, () => {
+        it('keeps who may sign in to the screen, across a restart, and adds each staff id once', async () => {
+            const open = await fresh();
+            const store = open();
+
+            assert.equal(store.addCoordinatorAccount({ addedAt: T0, name: 'Coordinator C', staffId: '12345' }), true);
+            assert.equal(store.addCoordinatorAccount({ addedAt: T0, staffId: '00042' }), true);
+            assert.equal(store.addCoordinatorAccount({ addedAt: new Date(T0.getTime() + 1000), name: 'Other', staffId: '12345' }), false);
+            store.close();
+
+            const again = open();
+
+            assert.deepEqual(again.coordinatorAccount('12345'), { addedAt: T0, name: 'Coordinator C', staffId: '12345' });
+            assert.deepEqual(again.coordinatorAccounts().map(a => a.staffId), [ '00042', '12345' ]);
+            assert.equal(again.coordinatorAccount('99999'), undefined);
+        });
+
+        it('notes each sign-in, with the name AuthMedPSU gave, and keeps the name when it gave none', async () => {
+            const store = (await fresh())();
+            const later = new Date(T0.getTime() + 60_000);
+
+            store.addCoordinatorAccount({ addedAt: T0, name: 'Old Name', staffId: '12345' });
+            store.noteCoordinatorSignIn('12345', undefined, T0);
+            assert.equal(store.coordinatorAccount('12345')?.name, 'Old Name');
+            store.noteCoordinatorSignIn('12345', 'New Name', later);
+            assert.deepEqual(store.coordinatorAccount('12345'), { addedAt: T0, name: 'New Name', signedInAt: later, staffId: '12345' });
+
+            // Signing in never makes an account.
+            store.noteCoordinatorSignIn('99999', 'Stranger', later);
+            assert.equal(store.coordinatorAccount('99999'), undefined);
+        });
+
+        it('removes an account, and says whether there was one', async () => {
+            const store = (await fresh())();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            assert.equal(store.removeCoordinatorAccount('12345'), true);
+            assert.equal(store.removeCoordinatorAccount('12345'), false);
+            assert.equal(store.coordinatorAccount('12345'), undefined);
+        });
+
+        it('keeps the accounts through the retention sweep', async () => {
+            const store = (await fresh())();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            store.sweep(new Date(T0.getTime() + 1000 * 24 * 60 * 60 * 1000));
+            assert.ok(store.coordinatorAccount('12345'));
+        });
+    });
+
     describe(`an encounter that started from an appointment (${backend.name})`, () => {
         it('keeps its time of day across a restart, and none for one without', async () => {
             const open = await fresh();

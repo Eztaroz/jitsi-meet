@@ -51,6 +51,46 @@ export interface IConsultation {
 }
 
 /**
+ * A person who may sign in to the coordinator screen through AuthMedPSU (ADR 0022). AuthMedPSU says who someone is, not
+ * that they are a coordinator: the list is kept by hand, with `node src/coordinatorAccountsMain.ts`.
+ */
+export interface ICoordinatorAccount {
+    addedAt: Date;
+
+    /** The name AuthMedPSU gave at the last sign-in, or the one given when the account was added. */
+    name?: string;
+
+    /** When they last signed in; unset when they never have. */
+    signedInAt?: Date;
+
+    /** The staff id: AuthMedPSU's `sub`. */
+    staffId: string;
+}
+
+/** A row of the `coordinator_accounts` table, as either database returns it. */
+export interface ICoordinatorAccountRow {
+    added_at: string;
+    name: string | null;
+    signed_in_at: string | null;
+    staff_id: string;
+}
+
+/**
+ * Reads a coordinator account back from its row.
+ *
+ * @param {ICoordinatorAccountRow} r - The row.
+ * @returns {ICoordinatorAccount}
+ */
+export function coordinatorAccountOfRow(r: ICoordinatorAccountRow): ICoordinatorAccount {
+    return {
+        addedAt: new Date(r.added_at),
+        ...r.name ? { name: r.name } : {},
+        ...r.signed_in_at ? { signedInAt: new Date(r.signed_in_at) } : {},
+        staffId: r.staff_id
+    };
+}
+
+/**
  * The record of a move nothing has been kept about yet.
  *
  * @param {string} issuer - Who asked: `system`, or a coordinator's verified identity id.
@@ -91,6 +131,13 @@ export interface IStore {
 
     /** Adds an entry to the audit log. */
     addAudit: (entry: IAuditEntry) => void;
+
+    /**
+     * Lets a staff member sign in to the coordinator screen (ADR 0022).
+     *
+     * @returns {boolean} Whether it was added: false when the staff id already had an account, which is left as it was.
+     */
+    addCoordinatorAccount: (account: { addedAt: Date; name?: string; staffId: string; }) => boolean;
 
     /** Keeps a satisfaction survey. */
     addSurvey: (survey: ISurvey) => void;
@@ -137,6 +184,12 @@ export interface IStore {
      */
     consultationsRecordingNow: (recorderBot?: string) => IConsultation[];
 
+    /** Reads the coordinator account of a staff id; undefined when there is none. */
+    coordinatorAccount: (staffId: string) => ICoordinatorAccount | undefined;
+
+    /** Reads every coordinator account, by staff id. */
+    coordinatorAccounts: () => ICoordinatorAccount[];
+
     /** Whether this instance holds the active place now. Throws when that cannot be told. */
     holdsActive: () => boolean;
 
@@ -146,11 +199,22 @@ export interface IStore {
     /** Reads what the coordinator service kept about each saved move, by move id. */
     loadMoveRecords: () => Map<string, IMoveRecord>;
 
+    /** Notes that a coordinator signed in, with the name AuthMedPSU gave, if it gave one. */
+    noteCoordinatorSignIn: (staffId: string, name: string | undefined, at: Date) => void;
+
     /** Reads where each patient's own room is, by verified identity id. */
     patientRooms: () => Record<string, string>;
 
     /** Keeps an NHSO bypass day, or its cancelling: one per day (ADR 0020). */
     putBypassDay: (day: IBypassDay) => void;
+
+    /**
+     * Stops a staff member from signing in to the coordinator screen, at once: their session token is refused from
+     * their next request.
+     *
+     * @returns {boolean} Whether there was such an account.
+     */
+    removeCoordinatorAccount: (staffId: string) => boolean;
 
     /** Reads the station of each staff member, by verified identity id. */
     staffStations: () => Record<string, string>;
@@ -365,6 +429,14 @@ export class Store implements IStore {
             day TEXT PRIMARY KEY,
             declared_at TEXT NOT NULL,
             record TEXT NOT NULL
+        )`);
+
+        // Never swept: an account lasts until it is removed (ADR 0022).
+        this._db.exec(`CREATE TABLE IF NOT EXISTS coordinator_accounts (
+            staff_id TEXT PRIMARY KEY,
+            name TEXT,
+            added_at TEXT NOT NULL,
+            signed_in_at TEXT
         )`);
 
         this._db.exec(`CREATE TABLE IF NOT EXISTS consultations (
@@ -652,6 +724,66 @@ export class Store implements IStore {
         this._db.prepare('INSERT INTO nhso_bypass_days (day, declared_at, record) VALUES (?, ?, ?) '
             + 'ON CONFLICT (day) DO UPDATE SET declared_at = excluded.declared_at, record = excluded.record')
             .run(day.day, day.declaredAt.toISOString(), JSON.stringify(day));
+    }
+
+    /**
+     * Lets a staff member sign in to the coordinator screen.
+     *
+     * @param {Object} account - The staff id, when, and a name if one is known.
+     * @returns {boolean} Whether it was added.
+     */
+    addCoordinatorAccount(account: { addedAt: Date; name?: string; staffId: string; }): boolean {
+        const result = this._db.prepare('INSERT INTO coordinator_accounts (staff_id, name, added_at) VALUES (?, ?, ?) '
+            + 'ON CONFLICT (staff_id) DO NOTHING')
+            .run(account.staffId, account.name ?? null, account.addedAt.toISOString());
+
+        return Number(result.changes) > 0;
+    }
+
+    /**
+     * Reads the coordinator account of a staff id.
+     *
+     * @param {string} staffId - The staff id.
+     * @returns {ICoordinatorAccount|undefined}
+     */
+    coordinatorAccount(staffId: string): ICoordinatorAccount | undefined {
+        const row = this._db.prepare('SELECT * FROM coordinator_accounts WHERE staff_id = ?').get(staffId) as
+            ICoordinatorAccountRow | undefined;
+
+        return row && coordinatorAccountOfRow(row);
+    }
+
+    /**
+     * Reads every coordinator account.
+     *
+     * @returns {ICoordinatorAccount[]} By staff id.
+     */
+    coordinatorAccounts(): ICoordinatorAccount[] {
+        return (this._db.prepare('SELECT * FROM coordinator_accounts ORDER BY staff_id').all() as unknown as
+            ICoordinatorAccountRow[]).map(coordinatorAccountOfRow);
+    }
+
+    /**
+     * Notes that a coordinator signed in.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string|undefined} name - The name AuthMedPSU gave; the one kept stays when it gave none.
+     * @param {Date} at - When.
+     * @returns {void}
+     */
+    noteCoordinatorSignIn(staffId: string, name: string | undefined, at: Date): void {
+        this._db.prepare('UPDATE coordinator_accounts SET name = COALESCE(?, name), signed_in_at = ? WHERE staff_id = ?')
+            .run(name ?? null, at.toISOString(), staffId);
+    }
+
+    /**
+     * Stops a staff member from signing in to the coordinator screen.
+     *
+     * @param {string} staffId - The staff id.
+     * @returns {boolean} Whether there was such an account.
+     */
+    removeCoordinatorAccount(staffId: string): boolean {
+        return Number(this._db.prepare('DELETE FROM coordinator_accounts WHERE staff_id = ?').run(staffId).changes) > 0;
     }
 
     /**

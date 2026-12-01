@@ -5,12 +5,16 @@ import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 
+import { AuthMedPsuError, type IAuthMedPsuConfig, authorizeUrl, newPkce, signedInUser } from './authMedPsu.ts';
 import type { CoordinatorService } from './coordinatorService.ts';
 import { HttpError, send } from './http.ts';
+import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import { ProsodyUnavailableError } from './prosody.ts';
 import { describeSent } from './questionnaires.ts';
-import { type ICoordinatorAuth, SignInError, verifyCoordinator } from './screenAuth.ts';
+import { type ICoordinator, type ICoordinatorAuth, SignInError, verifyCoordinator } from './screenAuth.ts';
+import { isSessionToken, signSession, verifySession } from './screenSession.ts';
+import type { IStore } from './store.ts';
 import { todayFigures } from './today.ts';
 
 /** The files of the coordinator screen, read once. */
@@ -85,20 +89,212 @@ function screenRoom<T extends { name: string; }>(service: CoordinatorService, ro
     return { ...room, unqueuedSeconds: service.unqueuedSeconds(room.name) };
 }
 
+/** How coordinators sign in through AuthMedPSU (ADR 0022). */
+export interface IScreenSso {
+
+    /** Who may: the coordinator accounts, kept by hand. */
+    accounts: Pick<IStore, 'coordinatorAccount' | 'noteCoordinatorSignIn'>;
+    authMedPsu: IAuthMedPsuConfig;
+
+    /** The fetch AuthMedPSU is asked with; tests bring their own. */
+    fetch?: typeof fetch;
+    sessionKey: Buffer | string;
+    sessionTtlMs: number;
+}
+
+/** The cookie that holds the PKCE verifier while the coordinator is at AuthMedPSU's login page. */
+const VERIFIER_COOKIE = 'coordinator_sso_verifier';
+
+/** How long the coordinator has to sign in at AuthMedPSU. */
+const VERIFIER_MAX_AGE_SECONDS = 600;
+
+/**
+ * Where the callback sends the browser back to: the screen, by a URL relative to `/screen/sso/callback`, so that it
+ * stays under the web server's prefix (ADR 0008).
+ */
+const BACK_TO_SCREEN = '../../screen';
+
+/**
+ * Reads a cookie of a request.
+ *
+ * @param {IncomingMessage} req - The request.
+ * @param {string} name - The cookie's name.
+ * @returns {string|undefined}
+ */
+function cookie(req: IncomingMessage, name: string): string | undefined {
+    for (const pair of (req.headers.cookie ?? '').split(';')) {
+        const at = pair.indexOf('=');
+
+        if (at > 0 && pair.slice(0, at).trim() === name) {
+            return pair.slice(at + 1).trim() || undefined;
+        }
+    }
+
+    return undefined;
+}
+
+/**
+ * The verifier cookie, set or cleared. Its path is the callback's, as the browser sees it, so that it is sent there and
+ * nowhere else; `Lax`, because the browser comes back from AuthMedPSU's site by a top-level GET.
+ *
+ * @param {IAuthMedPsuConfig} config - The provider and the client: the redirect URI says the path and the scheme.
+ * @param {string} value - The verifier; empty clears it.
+ * @returns {string}
+ */
+function verifierCookie(config: IAuthMedPsuConfig, value: string): string {
+    const uri = new URL(config.redirectUri);
+
+    return [
+        `${VERIFIER_COOKIE}=${value}`,
+        `Path=${uri.pathname}`,
+        `Max-Age=${value ? VERIFIER_MAX_AGE_SECONDS : 0}`,
+        'HttpOnly',
+        'SameSite=Lax',
+        ...uri.protocol === 'https:' ? [ 'Secure' ] : []
+    ].join('; ');
+}
+
+/**
+ * Sends the browser on, with nothing cached and no address of ours given away as the referrer.
+ *
+ * @param {ServerResponse} res - The response.
+ * @param {string} location - Where.
+ * @param {string} setCookie - The cookie to set or clear.
+ * @returns {void}
+ */
+function redirect(res: ServerResponse, location: string, setCookie: string) {
+    res.writeHead(302, {
+        'cache-control': 'no-store',
+        location,
+        'referrer-policy': 'no-referrer',
+        'set-cookie': setCookie
+    });
+    res.end();
+}
+
+/**
+ * Handles AuthMedPSU's coming back with a code: trades it for who signed in, and sends the coordinator to the screen
+ * with a session token in the address's fragment, or with why not.
+ *
+ * @param {IncomingMessage} req - The request.
+ * @param {ServerResponse} res - The response.
+ * @param {IScreenSso} sso - How coordinators sign in through AuthMedPSU.
+ * @returns {Promise<void>}
+ */
+async function ssoCallback(req: IncomingMessage, res: ServerResponse, sso: IScreenSso) {
+    const searchParams = new URL(req.url ?? '/', 'http://localhost').searchParams;
+    const clear = verifierCookie(sso.authMedPsu, '');
+    const refuse = (reason: string) => redirect(res, `${BACK_TO_SCREEN}#sso_error=${reason}`, clear);
+    const code = searchParams.get('code');
+    const verifier = cookie(req, VERIFIER_COOKIE);
+
+    // The coordinator cancelled at AuthMedPSU (`?error=access_denied`), or opened the callback by hand.
+    if (!code) {
+        refuse('cancelled');
+
+        return;
+    }
+
+    // Too long at the login page, or the code is of another browser's sign-in: without the verifier it cannot be traded.
+    if (!verifier) {
+        refuse('sign_in_expired');
+
+        return;
+    }
+
+    let user;
+
+    try {
+        user = await signedInUser(sso.authMedPsu, code, verifier, sso.fetch);
+    } catch (error) {
+        if (!(error instanceof AuthMedPsuError)) {
+            throw error;
+        }
+
+        // Only the status: AuthMedPSU's body may hold internal details.
+        log.warn('AuthMedPSU sign-in failed', { reason: error.message, status: error.status });
+        refuse('sso_failed');
+
+        return;
+    }
+    if (!user.id) {
+        refuse('no_identity');
+
+        return;
+    }
+
+    let account;
+
+    try {
+        account = sso.accounts.coordinatorAccount(user.id);
+        if (account) {
+            sso.accounts.noteCoordinatorSignIn(user.id, user.name, new Date());
+        }
+    } catch (error) {
+        if (!(error instanceof DatabaseError)) {
+            throw error;
+        }
+        refuse('database');
+
+        return;
+    }
+    if (!account) {
+        log.info('AuthMedPSU sign-in refused: no coordinator account', { staffId: user.id });
+        refuse('not_a_coordinator');
+
+        return;
+    }
+    log.info('coordinator signed in through AuthMedPSU', { staffId: user.id });
+
+    const token = signSession({ id: user.id, name: user.name ?? account.name }, sso.sessionKey, sso.sessionTtlMs);
+
+    // The fragment never reaches a server, and the screen takes it out of the address at once.
+    redirect(res, `${BACK_TO_SCREEN}#jwt=${token}`, clear);
+}
+
 /**
  * Creates the handler of the requests under `/screen`.
  *
  * @param {Object} options - Options.
  * @param {Function} options.act - Handles the requests that act; shared with the hospital system's routes.
  * @param {CoordinatorService} options.service - The coordinator service.
- * @param {ICoordinatorAuth} options.screen - How coordinators sign in; without it there is no screen.
+ * @param {ICoordinatorAuth} options.screen - How coordinators sign in with the hospital issuer's token.
+ * @param {IScreenSso} options.sso - How coordinators sign in through AuthMedPSU. Without either there is no screen.
  * @returns {Function}
  */
-export function createScreenRoutes({ act, screen, service }: {
+export function createScreenRoutes({ act, screen, service, sso }: {
     act: (req: IncomingMessage, res: ServerResponse, pathname: string, issuer: string) => Promise<boolean>;
     screen?: ICoordinatorAuth;
     service: CoordinatorService;
+    sso?: IScreenSso;
 }) {
+    /**
+     * Checks a bearer token: the screen's own session token, or the hospital issuer's.
+     *
+     * @param {string} token - The token.
+     * @returns {Promise<ICoordinator>}
+     * @throws {SignInError} When it does not sign a coordinator in.
+     */
+    async function coordinatorOf(token: string): Promise<ICoordinator> {
+        if (sso && isSessionToken(token)) {
+            const session = verifySession(token, sso.sessionKey);
+
+            // Asked at every request, so that removing an account shuts its sessions out at once.
+            const account = sso.accounts.coordinatorAccount(session.id);
+
+            if (!account) {
+                throw new SignInError('not_a_coordinator');
+            }
+
+            return { id: session.id, name: session.name ?? account.name };
+        }
+        if (!screen) {
+            throw new SignInError('unsupported_algorithm');
+        }
+
+        return verifyCoordinator(token, screen);
+    }
+
     /**
      * Handles a request for the coordinator screen. The page and its files are public: they are a form to sign in.
      * What the page shows comes from the screen's own API, which only a coordinator's token opens; the shared bearer
@@ -112,7 +308,7 @@ export function createScreenRoutes({ act, screen, service }: {
     return async function handleScreen(req: IncomingMessage, res: ServerResponse, token: string | undefined) {
         const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost');
 
-        if (!screen) {
+        if (!screen && !sso) {
             throw new HttpError(404, 'not found');
         }
 
@@ -128,6 +324,25 @@ export function createScreenRoutes({ act, screen, service }: {
 
             return;
         }
+
+        // Which ways to sign in the page offers.
+        if (pathname === '/screen/sign-in' && req.method === 'GET') {
+            send(res, 200, { sso: Boolean(sso), token: Boolean(screen) });
+
+            return;
+        }
+        if (pathname === '/screen/sso' && req.method === 'GET' && sso) {
+            const { challenge, verifier } = newPkce();
+
+            redirect(res, authorizeUrl(sso.authMedPsu, challenge), verifierCookie(sso.authMedPsu, verifier));
+
+            return;
+        }
+        if (pathname === '/screen/sso/callback' && req.method === 'GET' && sso) {
+            await ssoCallback(req, res, sso);
+
+            return;
+        }
         if (!pathname.startsWith('/screen/api/')) {
             throw new HttpError(404, 'not found');
         }
@@ -139,7 +354,7 @@ export function createScreenRoutes({ act, screen, service }: {
         let coordinator;
 
         try {
-            coordinator = await verifyCoordinator(token, screen);
+            coordinator = await coordinatorOf(token);
         } catch (error) {
             if (error instanceof SignInError) {
                 send(res, 403, { error: error.code });
