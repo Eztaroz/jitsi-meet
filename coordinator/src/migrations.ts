@@ -107,6 +107,19 @@ export const MIGRATIONS: IMigration[] = [
         statements: [
             'ALTER TABLE encounters ADD COLUMN appointment_time VARCHAR(5) NULL'
         ]
+    },
+    {
+        id: 5,
+        name: 'the staff who may sign in to the coordinator screen through AuthMedPSU (ADR 0022)',
+        statements: [
+            // Never swept: an account lasts until it is removed.
+            `CREATE TABLE coordinator_accounts (
+                staff_id VARCHAR(64) NOT NULL PRIMARY KEY,
+                name VARCHAR(255) NULL,
+                added_at VARCHAR(30) NOT NULL,
+                signed_in_at VARCHAR(30) NULL
+            ) ${TABLE}`
+        ]
     }
 ];
 

@@ -123,6 +123,9 @@ const api = createApi({
     secret: config.apiSecret,
     service,
 
+    // Coordinators sign in through AuthMedPSU, if it is set, and only those with an account (ADR 0022).
+    sso: config.sso && { ...config.sso, accounts: store },
+
     // Staff act with their own token from the same issuer, which carries the staff marker.
     staff: issuer && config.roleMarkers.staff && { ...issuer, marker: config.roleMarkers.staff },
     workers: registry

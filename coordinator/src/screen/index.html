@@ -96,16 +96,27 @@
         </div>
     </header>
 
+    <!-- Two ways in (ADR 0022): the faculty's single sign-on, and the hospital issuer's token. The script hides the one
+         the service does not offer (screen/sign-in). -->
     <main id="signin">
-        <form id="signin-form" class="panel">
+        <div class="panel">
             <div class="signin-mark"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-key"/></svg></div>
             <h2>เข้าสู่ระบบผู้ประสานงาน</h2>
-            <p class="hint">วางโทเคนของผู้ประสานงานที่ได้รับจากระบบของโรงพยาบาล หน้าจอจะจำไว้จนกว่าจะปิดแท็บนี้</p>
-            <label for="signin-token">โทเคนของผู้ประสานงาน</label>
-            <textarea id="signin-token" rows="4" autocomplete="off" spellcheck="false" placeholder="eyJhbGciOi…" required></textarea>
             <p id="signin-error" role="alert" hidden></p>
-            <button id="signin-submit" type="submit" class="primary">เข้าสู่ระบบ</button>
-        </form>
+            <div id="signin-sso">
+                <p class="hint">ใช้บัญชีของคณะแพทยศาสตร์ (AuthMedPSU) เข้าได้เฉพาะผู้ที่ผู้ดูแลระบบเพิ่มเป็นผู้ประสานงานแล้ว หน้าจอจะจำไว้จนกว่าจะปิดแท็บนี้</p>
+                <a id="signin-sso-link" class="signin-button" href="screen/sso">เข้าสู่ระบบด้วยบัญชีคณะแพทย์</a>
+            </div>
+            <details id="signin-token-way">
+                <summary>ใช้โทเคนจากระบบของโรงพยาบาลแทน</summary>
+                <form id="signin-form">
+                    <p class="hint">วางโทเคนของผู้ประสานงานที่ได้รับจากระบบของโรงพยาบาล หน้าจอจะจำไว้จนกว่าจะปิดแท็บนี้</p>
+                    <label for="signin-token">โทเคนของผู้ประสานงาน</label>
+                    <textarea id="signin-token" rows="4" autocomplete="off" spellcheck="false" placeholder="eyJhbGciOi…" required></textarea>
+                    <button id="signin-submit" type="submit" class="primary">เข้าสู่ระบบด้วยโทเคน</button>
+                </form>
+            </details>
+        </div>
     </main>
 
     <main id="board" hidden>

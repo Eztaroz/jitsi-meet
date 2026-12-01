@@ -995,8 +995,33 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     width: 48px;
 }
 .signin-mark .i { height: 24px; width: 24px; }
-#signin h2 { font-size: 1.3rem; margin-bottom: 6px; }
+#signin h2 { font-size: 1.3rem; margin-bottom: 16px; }
 .hint { color: var(--muted); font-size: .88rem; margin: 0 0 20px; }
+/* A link, because it leaves for AuthMedPSU's page; it looks like the primary button. */
+.signin-button {
+    align-items: center;
+    background: var(--accent);
+    border-radius: var(--radius-sm);
+    color: var(--on-accent);
+    display: flex;
+    font-weight: 600;
+    justify-content: center;
+    min-height: 44px;
+    padding: 6px 14px;
+    text-decoration: none;
+    transition: background-color .15s;
+}
+.signin-button:hover { background: var(--accent-hover); }
+.signin-button:focus-visible { box-shadow: var(--ring); outline: 0; }
+#signin-token-way { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
+#signin-token-way summary { color: var(--muted); cursor: pointer; font-size: .88rem; font-weight: 600; }
+#signin-token-way summary:hover { color: var(--text); }
+#signin-token-way summary:focus-visible { border-radius: var(--radius-sm); box-shadow: var(--ring); outline: 0; }
+#signin-token-way[open] summary { margin-bottom: 16px; }
+
+/* With no single sign-on the token is the only way in: no line above it, and nothing to fold. */
+#signin-token-way.only { border-top: 0; margin-top: 0; padding-top: 0; }
+#signin-token-way.only summary { display: none; }
 #signin label { display: block; font-size: .88rem; font-weight: 600; margin-bottom: 6px; }
 #signin textarea {
     display: block;

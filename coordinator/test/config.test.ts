@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { loadConfig, loadLayout } from '../src/config.ts';
+import { loadConfig, loadLayout, ssoConfig } from '../src/config.ts';
+import { sessionKeyFrom } from '../src/screenSession.ts';
 
 /**
  * Writes a rooms file.
@@ -252,5 +253,52 @@ describe('the settings', () => {
     it('have no video player without its URL, and refuse a half-set one', () => {
         assert.equal(loadConfig(env()).videoPlayer, undefined);
         assert.throws(() => loadConfig(env({ COORDINATOR_VIDEO_PLAYER_URL: 'http://vp:8091' })), /COORDINATOR_VIDEO_BASE_URL must be set/u);
+    });
+});
+
+describe('signing coordinators in through AuthMedPSU (ADR 0022)', () => {
+    const env = (over: Record<string, string> = {}) => ({
+        COORDINATOR_AUTHMEDPSU_CLIENT_ID: 'client-1',
+        COORDINATOR_AUTHMEDPSU_REDIRECT_URI: 'https://meet.example/coordinator/screen/sso/callback',
+        ...over
+    });
+
+    it('defaults to production AuthMedPSU, scope profile, and a session of 12 hours keyed from the API secret', () => {
+        const sso = ssoConfig(env(), 'api-secret');
+
+        assert.deepEqual(sso.authMedPsu, {
+            baseUrl: 'https://auth.medicine.psu.ac.th',
+            clientId: 'client-1',
+            loginPage: 'https://auth.medicine.psu.ac.th/auth/authorize',
+            redirectUri: 'https://meet.example/coordinator/screen/sso/callback',
+            scopes: 'profile',
+            timeoutMs: 10_000
+        });
+        assert.equal(sso.sessionTtlMs, 12 * 60 * 60 * 1000);
+        assert.deepEqual(sso.sessionKey, sessionKeyFrom('api-secret'));
+    });
+
+    it('takes dev\'s AuthMedPSU, a session key and a session length of its own', () => {
+        const sso = ssoConfig(env({
+            COORDINATOR_AUTHMEDPSU_BASE_URL: 'https://medhr.medicine.psu.ac.th/auth',
+            COORDINATOR_AUTHMEDPSU_LOGIN_PAGE: 'https://medhr.medicine.psu.ac.th/auth/authorize',
+            COORDINATOR_SCREEN_SESSION_HOURS: '8',
+            COORDINATOR_SCREEN_SESSION_KEY: 'session-key'
+        }), 'api-secret');
+
+        assert.equal(sso.authMedPsu.baseUrl, 'https://medhr.medicine.psu.ac.th/auth');
+        assert.equal(sso.authMedPsu.loginPage, 'https://medhr.medicine.psu.ac.th/auth/authorize');
+        assert.equal(sso.sessionKey, 'session-key');
+        assert.equal(sso.sessionTtlMs, 8 * 60 * 60 * 1000);
+    });
+
+    it('refuses a redirect URI that is missing, relative, or not the screen\'s callback, and a session of no length', () => {
+        const { COORDINATOR_AUTHMEDPSU_REDIRECT_URI: _, ...noRedirect } = env();
+
+        assert.throws(() => ssoConfig(noRedirect, 'api-secret'), /COORDINATOR_AUTHMEDPSU_REDIRECT_URI/u);
+        assert.throws(() => ssoConfig(env({ COORDINATOR_AUTHMEDPSU_REDIRECT_URI: '/screen/sso/callback' }), 'x'), /absolute URL/u);
+        assert.throws(() => ssoConfig(env({ COORDINATOR_AUTHMEDPSU_REDIRECT_URI: 'https://meet.example/appointment/login/sso/callback' }), 'x'),
+            /must end with \/screen\/sso\/callback/u);
+        assert.throws(() => ssoConfig(env({ COORDINATOR_SCREEN_SESSION_HOURS: '0' }), 'x'), /COORDINATOR_SCREEN_SESSION_HOURS/u);
     });
 });

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 
+import type { IAuthMedPsuConfig } from './authMedPsu.ts';
 import type { IHisConfig } from './his.ts';
 import type { IMariaDbConfig } from './mariadbStore.ts';
 import { DONE, EXAMINATION, WAITING, pathwaysOf } from './pathways.ts';
@@ -15,6 +16,7 @@ import {
     parseRoleMarker,
     sameRoom
 } from './rooms.ts';
+import { sessionKeyFrom } from './screenSession.ts';
 import { DEFAULT_PLAY_TIMEOUT_MS } from './videoPlayer.ts';
 
 /**
@@ -81,6 +83,12 @@ export interface IConfig {
 
     /** The service's key id and its PEM private key; Prosody has the public key (ADR 0009). */
     signingKey: { kid: string; privateKey: string; };
+
+    /**
+     * Signing coordinators in to the screen through AuthMedPSU, when `COORDINATOR_AUTHMEDPSU_CLIENT_ID` is set
+     * (ADR 0022). `sessionKey` signs the screen's own session tokens, which last `sessionTtlMs`.
+     */
+    sso?: { authMedPsu: IAuthMedPsuConfig; sessionKey: Buffer | string; sessionTtlMs: number; };
 
     /** The IANA time zone whose midnight closes the day's encounters. */
     timeZone: string;
@@ -154,6 +162,55 @@ export function hisConfig(env: NodeJS.ProcessEnv): IHisConfig {
         password: required(env, 'COORDINATOR_HIS_PASSWORD'),
         port: Number(env.COORDINATOR_HIS_PORT ?? 3306),
         user: required(env, 'COORDINATOR_HIS_USER')
+    };
+}
+
+/** The screen's path that AuthMedPSU sends the coordinator back to, behind the web server's prefix. */
+const SSO_CALLBACK_PATH = '/screen/sso/callback';
+
+/**
+ * Reads how coordinators sign in through AuthMedPSU (ADR 0022). The defaults are production's; dev's login page is
+ * `https://medhr.medicine.psu.ac.th/auth/authorize` and its API `https://medhr.medicine.psu.ac.th/auth`.
+ *
+ * @param {NodeJS.ProcessEnv} env - The environment, with `COORDINATOR_AUTHMEDPSU_CLIENT_ID` set.
+ * @param {string} apiSecret - The shared bearer secret, which the session key is derived from when none is set.
+ * @returns {IConfig['sso']}
+ */
+export function ssoConfig(env: NodeJS.ProcessEnv, apiSecret: string): NonNullable<IConfig['sso']> {
+    const redirectUri = required(env, 'COORDINATOR_AUTHMEDPSU_REDIRECT_URI');
+    let path: string;
+
+    try {
+        path = new URL(redirectUri).pathname;
+    } catch {
+        throw new Error('COORDINATOR_AUTHMEDPSU_REDIRECT_URI must be an absolute URL');
+    }
+
+    // The callback is served at this path only, and the screen is found from it: anything else could never sign in.
+    if (!path.endsWith(SSO_CALLBACK_PATH)) {
+        throw new Error(`COORDINATOR_AUTHMEDPSU_REDIRECT_URI must end with ${SSO_CALLBACK_PATH}, as https://<deployment>/coordinator${
+            SSO_CALLBACK_PATH}`);
+    }
+
+    const hours = Number(env.COORDINATOR_SCREEN_SESSION_HOURS ?? 12);
+
+    if (!(hours > 0)) {
+        throw new Error('COORDINATOR_SCREEN_SESSION_HOURS must be a number of hours above 0');
+    }
+
+    return {
+        authMedPsu: {
+            baseUrl: env.COORDINATOR_AUTHMEDPSU_BASE_URL?.trim() || 'https://auth.medicine.psu.ac.th',
+            clientId: required(env, 'COORDINATOR_AUTHMEDPSU_CLIENT_ID'),
+            loginPage: env.COORDINATOR_AUTHMEDPSU_LOGIN_PAGE?.trim() || 'https://auth.medicine.psu.ac.th/auth/authorize',
+            redirectUri,
+
+            // Not `openid` until AuthMedPSU can sign ID tokens: it answers 503 to it (ADR 0022).
+            scopes: env.COORDINATOR_AUTHMEDPSU_SCOPES?.trim() || 'profile',
+            timeoutMs: Number(env.COORDINATOR_AUTHMEDPSU_TIMEOUT_SECONDS ?? 10) * 1000
+        },
+        sessionKey: env.COORDINATOR_SCREEN_SESSION_KEY?.trim() || sessionKeyFrom(apiSecret),
+        sessionTtlMs: hours * 60 * 60 * 1000
     };
 }
 
@@ -239,6 +296,7 @@ function buildConfig(env: NodeJS.ProcessEnv): IConfig {
             kid: required(env, 'COORDINATOR_SIGNING_KID'),
             privateKey: readFileSync(required(env, 'COORDINATOR_SIGNING_KEY_FILE'), 'utf8')
         },
+        ...env.COORDINATOR_AUTHMEDPSU_CLIENT_ID?.trim() ? { sso: ssoConfig(env, required(env, 'COORDINATOR_API_SECRET')) } : {},
         workerSecretsFile
     };
 }

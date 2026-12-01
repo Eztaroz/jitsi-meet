@@ -192,6 +192,10 @@ _Avoid_: Feedback, review, rating
 The hospital person who, from one central place, watches a center's encounters and steers them: changes their stage, sets their doctor, sends questionnaires, and decides which room each participant should be in. A center may have several.
 _Avoid_: Admin, dispatcher, operator
 
+**Coordinator account**:
+A staff id that may sign in to the coordinator's screen with a faculty account through AuthMedPSU. AuthMedPSU says who someone is; the accounts, kept by hand in the coordinator service's database, say who is a coordinator (ADR 0022).
+_Avoid_: User, login, allowlist
+
 **Move**:
 Sending one staff member from the room they are in to another room, on a coordinator's or the hospital's system's instruction, or their own when they call the next patient or finish with one. Patients are never moved.
 _Avoid_: Transfer, redirect, send to room

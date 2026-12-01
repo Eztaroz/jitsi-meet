@@ -113,7 +113,7 @@
         'video_player': 'ตัวเล่นวิดีโอ' };
     const ERRORS: Record<string, string> = {
         'bad_signature': 'โทเคนนี้ไม่ได้ออกโดยระบบของโรงพยาบาล',
-        expired: 'โทเคนหมดอายุแล้ว',
+        expired: 'การเข้าสู่ระบบหมดอายุแล้ว กรุณาเข้าสู่ระบบใหม่',
         malformed: 'โทเคนไม่ถูกต้อง',
         'no_identity': 'โทเคนนี้ไม่ระบุตัวผู้ใช้',
         'not_a_coordinator': 'บัญชีนี้ไม่ได้เป็นผู้ประสานงาน',
@@ -122,6 +122,16 @@
         'unsupported_algorithm': 'โทเคนไม่ถูกต้อง',
         'wrong_audience': 'โทเคนนี้ไม่ใช่สำหรับระบบนี้',
         'wrong_issuer': 'โทเคนนี้ไม่ได้ออกโดยระบบของโรงพยาบาล'
+    };
+
+    // Why the sign-in through AuthMedPSU did not sign the coordinator in, as the service's callback says (ADR 0022).
+    const SSO_ERRORS: Record<string, string> = {
+        cancelled: 'ยังไม่ได้ยืนยันตัวกับระบบของคณะ กรุณาลองใหม่อีกครั้ง',
+        database: 'ตรวจสิทธิ์ไม่ได้ เพราะติดต่อฐานข้อมูลไม่ได้ กรุณาลองใหม่อีกครั้ง',
+        'no_identity': 'ระบบของคณะไม่ได้ส่งรหัสบุคลากรมา จึงเข้าสู่ระบบไม่ได้',
+        'not_a_coordinator': 'บัญชีนี้ยังไม่มีสิทธิ์เข้าหน้าจอผู้ประสานงาน กรุณาติดต่อผู้ดูแลระบบ',
+        'sign_in_expired': 'ใช้เวลาเข้าสู่ระบบนานเกินไป หรือเริ่มจากหน้าต่างอื่น กรุณาลองใหม่อีกครั้ง',
+        'sso_failed': 'ยืนยันตัวผ่านระบบของคณะไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
     };
     const REASONS: Record<string, string> = {
         'already_being_moved': 'กำลังย้ายผู้นี้อยู่แล้ว',
@@ -3577,16 +3587,39 @@
         b.addEventListener('click', () => setFilter($<HTMLInputElement>('room-filter').value, b.dataset.kind ?? ''));
     });
 
-    // A single sign-on can send the coordinator here with the token in the address's fragment, which a server never
-    // sees.
+    // Shows only the ways in the service offers. Until it answers, or if it cannot, both stay.
+    fetch('screen/sign-in')
+        .then(response => (response.ok ? response.json() : undefined))
+        .then((ways?: { sso: boolean; token: boolean; }) => {
+            if (!ways || (!ways.sso && !ways.token)) {
+                return;
+            }
+            $('signin-sso').hidden = !ways.sso;
+            $('signin-token-way').hidden = !ways.token;
+            $('signin-token-way').classList.toggle('only', !ways.sso);
+            if (!ways.sso) {
+                $<HTMLDetailsElement>('signin-token-way').open = true;
+            }
+        })
+        .catch(() => undefined);
+
+    // A single sign-on sends the coordinator here with the token in the address's fragment, which a server never sees;
+    // the service's own AuthMedPSU sign-in sends why it could not instead (ADR 0022).
     const fromFragment = /[#&]jwt=([^&]+)/.exec(location.hash);
+    const ssoError = /[#&]sso_error=([^&]+)/.exec(location.hash);
 
     if (fromFragment) {
         sessionStorage.setItem(TOKEN_KEY, decodeURIComponent(fromFragment[1] ?? ''));
 
         // It may be another coordinator's token than the tab had.
         sessionStorage.removeItem(FAILED_MOVES_KEY);
+    }
+    if (fromFragment || ssoError) {
         history.replaceState(null, '', location.pathname);
     }
-    refresh();
+    if (ssoError) {
+        showSignIn(SSO_ERRORS[decodeURIComponent(ssoError[1] ?? '')] || 'เข้าสู่ระบบด้วยบัญชีคณะแพทย์ไม่สำเร็จ');
+    } else {
+        refresh();
+    }
 })();

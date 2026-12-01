@@ -25,7 +25,7 @@ import {
 } from './refusals.ts';
 import type { IMove } from './rules.ts';
 import type { ICoordinatorAuth } from './screenAuth.ts';
-import { createScreenRoutes } from './screenRoutes.ts';
+import { type IScreenSso, createScreenRoutes } from './screenRoutes.ts';
 import { createStaffRoutes } from './staffRoutes.ts';
 import { createSurveyRoutes } from './surveyRoutes.ts';
 import type { WorkerRegistry } from './workerRegistry.ts';
@@ -207,13 +207,14 @@ function reportTime(value: string | null, fallback: Date): Date {
  * @param {CoordinatorService} options.service - The coordinator service.
  * @param {Function} options.holdsLock - Whether this instance holds the active lock, for the health check; without it
  * the instance is the only one and always active.
- * @param {ICoordinatorAuth} options.screen - How coordinators sign in; without it there is no screen.
+ * @param {ICoordinatorAuth} options.screen - How coordinators sign in with the hospital issuer's token.
+ * @param {IScreenSso} options.sso - How coordinators sign in through AuthMedPSU; without either there is no screen.
  * @param {string} options.secret - The shared bearer secret.
  * @param {ICoordinatorAuth} options.survey - The hospital's issuer with the patient marker, which a patient's token
  * must match to send a satisfaction survey; without it there is no survey.
  * @returns {Server}
  */
-export function createApi({ holdsLock, pipelineSecret, screen, secret, service, staff, survey, workers }: {
+export function createApi({ holdsLock, pipelineSecret, screen, secret, service, sso, staff, survey, workers }: {
     holdsLock?: () => boolean;
 
     /** The pipeline's own secret: it alone sets a worker draining; unset, nothing can (ADR 0014). */
@@ -221,6 +222,7 @@ export function createApi({ holdsLock, pipelineSecret, screen, secret, service, 
     screen?: ICoordinatorAuth;
     secret: string;
     service: CoordinatorService;
+    sso?: IScreenSso;
     staff?: ICoordinatorAuth;
     survey?: ICoordinatorAuth;
 
@@ -410,7 +412,7 @@ export function createApi({ holdsLock, pipelineSecret, screen, secret, service, 
         return false;
     }
 
-    const handleScreen = createScreenRoutes({ act, screen, service });
+    const handleScreen = createScreenRoutes({ act, screen, service, sso });
     const handleSurvey = createSurveyRoutes({ auth: survey, service });
     const handleStaff = createStaffRoutes({ auth: staff, service });
 
