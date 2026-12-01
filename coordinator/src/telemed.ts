@@ -183,7 +183,8 @@ export function telemedStates(appointments: readonly ITelemedAppointment[],
  * @param {IClinic[]} clinics - The clinics, each of which gets figures.
  * @returns {Object} The figures by clinic id.
  */
-export function telemedFigures(states: readonly ITelemedState[], clinics: readonly Pick<IClinic, 'id'>[]): Record<string, ITelemedFigures> {
+export function telemedFigures(states: readonly ITelemedState[],
+        clinics: readonly Pick<IClinic, 'id'>[]): Record<string, ITelemedFigures> {
     return Object.fromEntries(clinics.map(({ id }) => {
         const own = states.filter(s => s.clinic === id);
 

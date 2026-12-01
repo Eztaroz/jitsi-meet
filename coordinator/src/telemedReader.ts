@@ -144,8 +144,8 @@ export class TelemedReader {
      *
      * @param {IEncounter[]} encounters - The encounters.
      * @param {IRoom[]} rooms - The rooms now.
-     * @returns {Object|undefined} The appointments, when their day ends, when it was last read and whether the last read
-     * failed.
+     * @returns {Object|undefined} The appointments, when their day ends, when it was last read and whether the
+     * last read failed.
      */
     today(encounters: readonly IEncounter[], rooms: readonly IRoom[]): ITelemedToday | undefined {
         const { clinics, store, timeZone } = this._opts;

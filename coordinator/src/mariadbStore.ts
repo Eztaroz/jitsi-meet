@@ -502,10 +502,14 @@ export class MariaDbStore implements IStore {
             ...appointments.map(a => {
                 return {
                     params: [ day, a.hn, a.name, a.time ?? null, a.clinicCode, a.doctorCode ],
-                    sql: 'INSERT INTO telemed_appointments (day, hn, name, time, clinic_code, doctor_code) VALUES (?, ?, ?, ?, ?, ?)'
+                    sql: 'INSERT INTO telemed_appointments (day, hn, name, time, clinic_code, doctor_code) '
+                        + 'VALUES (?, ?, ?, ?, ?, ?)'
                 };
             }),
-            { params: [ day, readAt.toISOString() ], sql: 'REPLACE INTO telemed_reads (day, read_at, failed) VALUES (?, ?, 0)' }
+            {
+                params: [ day, readAt.toISOString() ],
+                sql: 'REPLACE INTO telemed_reads (day, read_at, failed) VALUES (?, ?, 0)'
+            }
         ]);
     }
 
@@ -528,7 +532,8 @@ export class MariaDbStore implements IStore {
      */
     telemedDay(day: string): ITelemedDay {
         return telemedDayOfRows(
-            this._client.select<ITelemedAppointmentRow>('SELECT * FROM telemed_appointments WHERE day = ? ORDER BY id', [ day ]),
+            this._client.select<ITelemedAppointmentRow>(
+                'SELECT * FROM telemed_appointments WHERE day = ? ORDER BY id', [ day ]),
             this._client.select<ITelemedReadRow>('SELECT * FROM telemed_reads WHERE day = ?', [ day ])[0]);
     }
 

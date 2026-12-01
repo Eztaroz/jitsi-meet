@@ -62,7 +62,8 @@ describe('the service keeps a copy of the day\'s telemed appointments (ADR 0026)
      * @param {Object} opts - What differs from the usual.
      * @returns {CoordinatorService}
      */
-    function service(opts: { dayAppointments?: IDayAppointmentSource; layout?: ILayout; } = { dayAppointments: source }) {
+    function service(
+            opts: { dayAppointments?: IDayAppointmentSource; layout?: ILayout; } = { dayAppointments: source }) {
         const made = new CoordinatorService({
             auditKey: 'audit-key',
             dayAppointments: opts.dayAppointments,
@@ -253,7 +254,9 @@ describe('the service keeps a copy of the day\'s telemed appointments (ADR 0026)
             throw new HisError('the telemed appointments script answered 503');
         };
 
-        assert.match(await logged(() => service().readTelemedAppointments()), /the telemed appointments script answered 503/u);
+        const lines = await logged(() => service().readTelemedAppointments());
+
+        assert.match(lines, /the telemed appointments script answered 503/u);
     });
 
     it('reads nothing without the script, or without a clinic that has HIS codes', async () => {
@@ -349,7 +352,8 @@ describe('the day\'s telemed appointments script, as the service asks it (ADR 00
         return { asked, fetchFn };
     }
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-    const answered = (appointments: unknown, date = '2026-12-01') => json({ data: { appointments, date }, statusCode: 200 });
+    const answered = (appointments: unknown, date = '2026-12-01') =>
+        json({ data: { appointments, date }, statusCode: 200 });
     const row = (hn: string, time: string | null, code = 'GYN') =>
         ({ 'c_doct': 205, 'code_ap': code, hn, 'pname': 'Test Patient', 'time_ap': time });
 
@@ -373,7 +377,8 @@ describe('the day\'s telemed appointments script, as the service asks it (ADR 00
         assert.equal(JSON.parse(Buffer.from(claims, 'base64url').toString()).iss, 'telemed-coordinator');
     });
 
-    it('turns the rows into appointments, trimming codes and names, the earliest first and one with no time last', async () => {
+    it('turns the rows into appointments, trimming codes and names, '
+        + 'the earliest first and one with no time last', async () => {
         const { fetchFn } = fakeScript(() => answered([
             { 'c_doct': '7', 'code_ap': 'MED', 'hn': '9000002', 'pname': null, 'time_ap': 'เช้า' },
             { 'c_doct': 205, 'code_ap': 'GY ', 'hn': '9000001 ', 'pname': '  Test Patient  ', 'time_ap': '13:00' },
@@ -420,7 +425,8 @@ describe('the day\'s telemed appointments script, as the service asks it (ADR 00
 describe('the script of the day\'s telemed appointments (ADR 0026)', () => {
     const script = readFileSync(new URL('../his-script/telemed-appointments.php', import.meta.url), 'utf8');
 
-    it('reads only the HN, name, time, clinic and doctor of today\'s rows at checked codes, with a prepared statement', () => {
+    it('reads only the HN, name, time, clinic and doctor of today\'s rows at checked codes, '
+        + 'with a prepared statement', () => {
         const sql = (/\$TELEMED_SQL = ([^;]+);/u.exec(script)?.[1] ?? '').replace(/'\s*\.\s*'/gu, '');
 
         assert.ok(sql.startsWith('\'SELECT HN AS hn, PNAME AS pname, TIME_AP AS time_ap, CODE_AP AS code_ap, '
@@ -519,7 +525,7 @@ describe('the script of the day\'s telemed appointments, run (ADR 0026)', { skip
 
         writeFileSync(join(dir, 'telemed-appointments.php'), script);
         writeFileSync(join(dir, 'config.php'),
-            "<?php $CONFIGS = array('server' => array('HIS_REPLICATION_READONLY' => array()));");
+            '<?php $CONFIGS = array(\'server\' => array(\'HIS_REPLICATION_READONLY\' => array()));');
         writeFileSync(join(dir, 'mysql.php'), FAKE_MYSQL);
 
         const log = join(dir, 'error.log');
@@ -530,7 +536,8 @@ describe('the script of the day\'s telemed appointments, run (ADR 0026)', { skip
         });
 
         return {
-            answer: JSON.parse(stdout) as { data?: { appointments: unknown[]; }; message?: string; statusCode: number; },
+            answer: JSON.parse(stdout) as
+                { data?: { appointments: unknown[]; }; message?: string; statusCode: number; },
             logged: existsSync(log) ? readFileSync(log, 'utf8') : ''
         };
     }

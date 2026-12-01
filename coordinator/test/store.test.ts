@@ -436,7 +436,8 @@ for (const backend of databases) {
             store.replaceTelemedDay('2030-01-02', [ timed, untimed ], read);
             store.close();
 
-            assert.deepEqual(open().telemedDay('2030-01-02'), { appointments: [ timed, untimed ], failed: false, readAt: read });
+            assert.deepEqual(open().telemedDay('2030-01-02'),
+                { appointments: [ timed, untimed ], failed: false, readAt: read });
         });
 
         it('replaces a day wholesale at the next read, and leaves other days alone', async () => {
@@ -447,7 +448,8 @@ for (const backend of databases) {
             store.replaceTelemedDay('2030-01-02', [ timed, untimed ], read);
             store.replaceTelemedDay('2030-01-02', [ untimed ], again);
 
-            assert.deepEqual(store.telemedDay('2030-01-02'), { appointments: [ untimed ], failed: false, readAt: again });
+            assert.deepEqual(store.telemedDay('2030-01-02'),
+                { appointments: [ untimed ], failed: false, readAt: again });
             assert.deepEqual(store.telemedDay('2030-01-01').appointments, [ timed ]);
         });
 

@@ -3,10 +3,10 @@
  * The telemedicine coordinator's window on the HIS for its screen: today's appointments at the clinic codes it is sent,
  * with the patients' names, read only (ADR 0026).
  *
- * It sits beside appointments.php, on the host that serves the hospital's other HIS scripts, in the directory that holds
- * that host's config.php and mysql.php, and connects the way those scripts do: mysql.php's connectSQL() with an entry of
- * config.php's $CONFIGS['server'], the read-only replica by default. So it holds no database password of its own
- * (ADR 0023). It answers the service alone:
+ * It sits beside appointments.php, on the host that serves the hospital's other HIS scripts, in the directory that
+ * holds that host's config.php and mysql.php, and connects the way those scripts do: mysql.php's connectSQL() with an
+ * entry of config.php's $CONFIGS['server'], the read-only replica by default. So it holds no database password of its
+ * own (ADR 0023). It answers the service alone:
  *
  *     POST telemed-appointments.php         Content-Type: application/json
  *     Authorization: Bearer <JWT>           {"clinicCodes": ["GYN", "MED"]}
@@ -26,8 +26,8 @@
  * X-Coordinator-Token, because some PHP setups (CGI, FastCGI) do not pass Authorization to the script.
  *
  * Refusals, as the host's scripts answer them, with the same HTTP status: 405 not a POST, 403 an address not in
- * $ALLOWED_IPS, 401 no token or a refused one, 400 no clinic codes, one that is not a code, or too many of them, 503 the
- * HIS could not be read, 500 $JWT_SECRET not filled. mysql.php answers a failed connection itself, with
+ * $ALLOWED_IPS, 401 no token or a refused one, 400 no clinic codes, one that is not a code, or too many of them, 503
+ * the HIS could not be read, 500 $JWT_SECRET not filled. mysql.php answers a failed connection itself, with
  * {"statusCode": 500, "error": "connect_error"}.
  *
  * Fill the settings on the host only. Never commit the filled file: it holds the secret.

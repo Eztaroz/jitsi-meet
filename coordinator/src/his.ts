@@ -2,8 +2,8 @@
  * Reads today's appointments from the hospital's system (HIS), read only: a patient's, whose encounter the service
  * starts when they join their own room with an appointment that day (ADR 0019), and the day's telemed appointments,
  * which the coordinator's screen shows (ADR 0026). Hospital policy keeps the service off the HIS's database, so it asks
- * scripts on a host that may read it, in `coordinator/his-script/` (ADR 0023). The HIS has no visit number, so an appointment is known by its HN, date, clinic code and doctor code, the
- * primary key of its table.
+ * scripts on a host that may read it, in `coordinator/his-script/` (ADR 0023). The HIS has no visit number, so an
+ * appointment is known by its HN, date, clinic code and doctor code, the primary key of its table.
  */
 import { createHmac } from 'node:crypto';
 
@@ -313,9 +313,9 @@ export class HisDayAppointments implements IDayAppointmentSource {
     }
 
     /**
-     * Every appointment of that day at these clinic codes, the earliest first. The script gives today's, in its own time
-     * zone, and says which day that is: when it is not the day asked about, as for a moment around midnight, the answer
-     * is another day's patients and is refused.
+     * Every appointment of that day at these clinic codes, the earliest first. The script gives today's, in its own
+     * time zone, and says which day that is: when it is not the day asked about, as for a moment around midnight, the
+     * answer is another day's patients and is refused.
      *
      * @param {string[]} clinicCodes - The HIS clinic codes.
      * @param {string} date - The day, as `YYYY-MM-DD`.
@@ -324,7 +324,8 @@ export class HisDayAppointments implements IDayAppointmentSource {
      * never holds anything of a patient.
      */
     async dayAppointments(clinicCodes: string[], date: string): Promise<ITelemedAppointment[]> {
-        const { data, rows } = await askScript(this._config, this._fetch, 'telemed appointments script', { clinicCodes });
+        const { data, rows }
+            = await askScript(this._config, this._fetch, 'telemed appointments script', { clinicCodes });
 
         if (data.date !== date) {
             throw new HisError('the telemed appointments script did not answer for today');
