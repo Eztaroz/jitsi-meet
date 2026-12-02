@@ -294,9 +294,9 @@ services:
             COORDINATOR_AUDIT_KEY: ${COORDINATOR_AUDIT_KEY:?run scripts/generate-secrets.sh}
             COORDINATOR_ACCEPTED_AUDIENCES: ${JWT_AUDIENCE:-jitsi}
             # With AUTHMEDPSU_CLIENT_ID set in .env, coordinators sign in to the screen with their faculty account (ADR 0022).
-            COORDINATOR_AUTHMEDPSU_BASE_URL: ${AUTHMEDPSU_BASE_URL:-https://auth.medicine.psu.ac.th}
+            COORDINATOR_AUTHMEDPSU_BASE_URL: ${AUTHMEDPSU_BASE_URL:-https://medhr.medicine.psu.ac.th/auth}
             COORDINATOR_AUTHMEDPSU_CLIENT_ID: ${AUTHMEDPSU_CLIENT_ID:-}
-            COORDINATOR_AUTHMEDPSU_LOGIN_PAGE: ${AUTHMEDPSU_LOGIN_PAGE:-https://auth.medicine.psu.ac.th/auth/authorize}
+            COORDINATOR_AUTHMEDPSU_LOGIN_PAGE: ${AUTHMEDPSU_LOGIN_PAGE:-https://medhr.medicine.psu.ac.th/auth/authorize}
             COORDINATOR_AUTHMEDPSU_REDIRECT_URI: ${PUBLIC_URL}/coordinator/screen/sso/callback
             COORDINATOR_ACCEPTED_ISSUERS: ${HOSPITAL_JWT_ISSUER:-tele-med}
             COORDINATOR_COORDINATOR_MARKER: ${COORDINATOR_MARKER:-user.hospital_role=coordinator}
