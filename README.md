@@ -1,87 +1,73 @@
-# <p align="center">Jitsi Meet</p>
+# Telemedicine on Jitsi Meet
 
-Jitsi Meet is a set of Open Source projects which empower users to use and deploy
-video conferencing platforms with state-of-the-art video quality and features.
+This fork of [Jitsi Meet](https://github.com/jitsi/jitsi-meet) runs a hospital's telemedicine service: video consultations between a patient and hospital staff, each recorded as evidence.
 
-<hr />
+- Each patient has their own room, named after their hospital number (HN). The patient waits, is seen and finishes in that room, and is never moved out of it.
+- Staff come to the patient. Each stage of an encounter (registration, intake, examination and so on) has a station, a team of staff who wait in their station's lounge and join each patient's room in turn.
+- A coordinator steers a center's encounters from one screen: changes their stages, sets their doctors and moves staff between rooms.
+- A hidden recorder bot records every consultation. While a patient waits, a video player plays a waiting video into their room.
+- Participants use the web client only, in a desktop or mobile browser. Patients and staff join with a token (JWT) issued by the hospital's system.
 
-<p align="center">
-<img src="https://raw.githubusercontent.com/jitsi/jitsi-meet/master/readme-img1.png" width="900" />
-</p>
+The words above have exact meanings. They are defined in [GLOSSARY.md](GLOSSARY.md).
 
-<hr />
+## How it fits together
 
-Amongst others here are the main features Jitsi Meet offers:
+| Part | Where | What it does |
+|---|---|---|
+| Web client | `react/`, `static/`, `css/` | Jitsi Meet's web client, changed for this service. It obeys move commands, and staff cannot end the meeting in a patient's room or kick or demote anyone there. |
+| Prosody modules | [`resources/prosody-plugins/`](resources/prosody-plugins/) | `mod_coordinator_api` lets the coordinator service list rooms and move participants. `mod_muc_patient_never_moderator` keeps patients out of the moderator role. `mod_muc_require_move_support` refuses clients that cannot be moved. |
+| Coordinator service | [`coordinator/`](coordinator/) | Encounters, stages, queues and moves, and the coordinator's screen. It reads today's appointments from the hospital information system (HIS), and gives each consultation and waiting video to a worker. |
+| Recorder bot | [`recorder-bot/`](recorder-bot/README.md) | Records every consultation as an evidence recording: one file per track plus a timeline. |
+| Video player | [`video-player/`](video-player/) | Plays a waiting video into a patient's room as a visible participant. |
+| Production deployment | [`deploy/production/`](deploy/production/README.md) | The whole stack on one Docker host. The recorder bots and video players run as workers on their own VMs. |
+| Pipeline | [`.gitlab-ci.yml`](.gitlab-ci.yml), [`deploy/pipeline/`](deploy/pipeline/) | Tests, builds the images, redeploys the workers after every build, and redeploys the central services at night. |
 
-* Support for all current browsers
-* Mobile applications
-* Web and native SDKs for integration
-* HD audio and video
-* Content sharing
-* Raise hand and reactions
-* Chat with private conversations
-* Polls
-* Virtual backgrounds
+Each service has its own `deploy/README.md`, which lists its settings.
 
-And many more!
+## What differs from upstream Jitsi Meet
 
-## Using Jitsi Meet
+- Peer-to-peer mode is off, so all media goes through the videobridge, where the recorder bot receives it ([ADR 0002](docs/adr/0002-disable-p2p.md)).
+- Consultations are recorded by our own recorder bot, not by Jibri ([ADR 0001](docs/adr/0001-custom-recorder-bot-instead-of-jibri.md)).
+- Breakout rooms are off. Participants change rooms only through moves issued by the server ([ADR 0007](docs/adr/0007-disable-breakout-rooms.md), [ADR 0008](docs/adr/0008-moves-through-a-prosody-module-and-coordinator-service.md)).
+- The deployment supports the web client only. The mobile apps' code is still in the repo, but those apps are refused at join ([ADR 0010](docs/adr/0010-web-only-mobile-apps-refused.md)).
 
-Using Jitsi Meet is straightforward, as it's browser based. Head over to [meet.jit.si](https://meet.jit.si) and give it a try. It's scalable and free to use. All you need is a Google, Facebook or GitHub account in order to start a meeting. All browsers are supported!
+## Where to read next
 
-Using mobile? No problem, you can either use your mobile web browser or our fully-featured
-mobile apps:
+- [GLOSSARY.md](GLOSSARY.md): the words this project uses, and the ones to avoid.
+- [docs/adr/](docs/adr/): every design decision, with the reasons behind it. Read these before changing how a part behaves.
+- [doc/project-overview.md](doc/project-overview.md): how the upstream Jitsi Meet codebase is laid out, boots and builds.
+- [deploy/production/JWT-CONTRACT.md](deploy/production/JWT-CONTRACT.md): what the hospital's token issuer must put in a token.
 
-| Android | Android (F-Droid) | iOS |
-|:-:|:-:|:-:|
-| [<img src="resources/img/google-play-badge.png" height="50">](https://play.google.com/store/apps/details?id=org.jitsi.meet) | [<img src="resources/img/f-droid-badge.png" height="50">](https://f-droid.org/packages/org.jitsi.meet/) | [<img src="resources/img/appstore-badge.png" height="50">](https://itunes.apple.com/us/app/jitsi-meet/id1165103905) |
+## Development
 
-If you are feeling adventurous and want to get an early scoop of the features as they are being
-developed you can also sign up for our open beta testing here:
+The web client needs Node.js 24 or later. The coordinator service, recorder bot and video player need Node.js 22.18 or later.
 
-* [Android](https://play.google.com/apps/testing/org.jitsi.meet)
-* [iOS](https://testflight.apple.com/join/isy6ja7S)
+```bash
+npm install
+make dev              # development server at https://localhost:8080/
+npm run lint:ci       # ESLint, 0 warnings allowed
+npm run tsc:ci        # TypeScript, web and native
+```
 
-## Running your own instance
+Each service (`coordinator/`, `recorder-bot/`, `video-player/`) is a separate package, and nothing in it goes into the web bundle. From that package's directory:
 
-If you'd like to run your own Jitsi Meet installation head over to the [handbook](https://jitsi.github.io/handbook/docs/devops-guide/) to get started.
+```bash
+npm install
+npm test
+npm run typecheck
+```
 
-We provide Debian packages and a comprehensive Docker setup to make deployments as simple as possible.
-Advanced users also have the possibility of building all the components from source.
+The end-to-end specs for this service are in `tests/specs/coordinator/` and `tests/specs/recorderBot/`. They run against a local test deployment. See [coordinator/test-deployment/README.md](coordinator/test-deployment/README.md) and [recorder-bot/test-deployment/README.md](recorder-bot/test-deployment/README.md).
 
-You can check the latest releases [here](https://jitsi.github.io/handbook/docs/releases).
-
-## Jitsi as a Service
-
-If you like the branding capabilities of running your own instance but you'd like
-to avoid dealing with the complexity of monitoring, scaling and updates, JaaS might be
-for you.
-
-[8x8 Jitsi as a Service (JaaS)](https://jaas.8x8.vc) is an enterprise-ready video meeting platform that allows developers, organizations and businesses to easily build and deploy video solutions. With Jitsi as a Service we now give you all the power of Jitsi running on our global platform so you can focus on building secure and branded video experiences.
-
-## Documentation
-
-All the Jitsi Meet documentation is available in [the handbook](https://jitsi.github.io/handbook/).
-
-## Security
-
-For a comprehensive description of all Jitsi Meet's security aspects, please check [this link](https://jitsi.org/security).
-
-For a detailed description of Jitsi Meet's End-to-End Encryption (E2EE) implementation,
-please check [this link](https://jitsi.org/e2ee-whitepaper/).
-
-For information on reporting security vulnerabilities in Jitsi Meet, see [SECURITY.md](./SECURITY.md).
+[CLAUDE.md](CLAUDE.md) has the full list of commands and the code conventions.
 
 ## Contributing
 
-If you are looking to contribute to Jitsi Meet, first of all, thank you! Please
-see our [guidelines for contributing](CONTRIBUTING.md).
+- The hospital's GitLab is the primary home of the code, and issues and merge requests live there. The GitHub repository is a public mirror of the same branches, and it keeps the issues opened before the move to GitLab.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org) with a scope, for example `fix(coordinator): ...`.
+- Never put patient data in a commit, an issue or a log you share. Never commit secrets (passwords, tokens, private keys, webhook URLs). They belong in the CI/CD variables and in each deployment's `.env`.
+- Code must pass `npm run lint:ci` and `npm run tsc:ci`, and the tests of every service it touches.
 
-<br />
-<br />
+## Based on Jitsi Meet
 
-<footer>
-<p align="center" style="font-size: smaller;">
-Built with ❤️ by the Jitsi team at <a href="https://8x8.com" target="_blank">8x8</a> and our community.
-</p>
-</footer>
+This repository is forked from [jitsi/jitsi-meet](https://github.com/jitsi/jitsi-meet), built by the Jitsi team at 8x8 and its community. Upstream's documentation is in the [Jitsi Handbook](https://jitsi.github.io/handbook/). It is licensed under the Apache License 2.0; see [LICENSE](LICENSE).
