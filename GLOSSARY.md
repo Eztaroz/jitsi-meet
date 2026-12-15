@@ -150,9 +150,17 @@ _Avoid_: Post-consultation, discharge
 The stage in which finance staff settle what the patient pays, including their benefits, while the patient is still in the call. A clinic whose patients pay after the call has no billing stage; they make a payment.
 _Avoid_: Cashier
 
+**Charge**:
+An amount the HIS records against a patient for a clinic on a day. A patient's unpaid charges of one clinic and one day are paid together.
+_Avoid_: Bill, invoice, fee
+
 **Payment**:
-What a patient pays for an encounter after leaving the call, and finance staff confirm before the medicines are sent. It is not a stage: the call is over.
+What a patient pays after leaving the call, for the unpaid charges of one or more clinic days, and finance staff confirm before the medicines are sent. It is not a stage: the call is over. An encounter's payment is the one that covers its clinic on its day.
 _Avoid_: Billing, checkout, cashier
+
+**Slip**:
+The bank's record of a transfer, which the patient sends as proof of a payment. Finance staff confirm or reject the payment from it. A patient may send another slip at any time: the latest one counts, and the earlier ones are kept.
+_Avoid_: Receipt, proof, evidence
 
 **Pharmacy**:
 The last stage before done, in which a pharmacist goes through the patient's medicines with them.
