@@ -187,6 +187,9 @@ The scripts are in `scripts/ci/`; `scripts/test/run-tests.sh` tests them against
   1. CI/CD variables: see the header of `.gitlab-ci.yml` (`PRODUCTION_URL`, `PRODUCTION_COORDINATOR_SECRET`,
      `PRODUCTION_JICOFO_HEALTH_URL`, `PRODUCTION_JVB_HEALTH_URL`, `PRODUCTION_INSECURE`). Jicofo's and the videobridge's
      health ports (8888, 8080) are published on `HOST_INTERNAL_IP` only; the runner must reach them there, and Portainer.
+     The stack turns off, with `JAVA_TOOL_OPTIONS`, the REST routes on those ports that list the rooms (named by
+     patients' HNs) or change the services without authentication: see the comments on `jicofo` and `jvb` in the
+     compose file. Check the routes again when `JITSI_IMAGE_VERSION` changes.
   2. In one night window (updating the stack cuts every consultation): in the production stack's editor, turn on "Create a
      Stack webhook", set `IMAGE_TAG` to the 8-character commit of the default branch's last build, and update the stack
      with "re-pull images". Put the webhook's URL in `PRODUCTION_WEBHOOK` (Protected).
