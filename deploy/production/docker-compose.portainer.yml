@@ -184,6 +184,16 @@ services:
             JVB_ADVERTISE_IPS: ${JVB_ADVERTISE_IPS:?set JVB_ADVERTISE_IPS in .env}
             JVB_AUTH_PASSWORD: ${JVB_AUTH_PASSWORD}
             JVB_DISABLE_STUN: 'true'
+            # Upstream turns these REST routes on, and the port above reaches the internal network without
+            # authentication (GitLab #43). Only /about/health and /about/version are needed there. /debug lists the
+            # conferences, whose names are patients' HNs (ADR 0005); /colibri/drain makes the bridge refuse new
+            # conferences; nothing reads /metrics or rtcstats. /colibri/shutdown is already off (it answers 404).
+            # System properties, as for Jicofo: the image has no variable for these.
+            JAVA_TOOL_OPTIONS: >-
+                -Dvideobridge.rest.debug.enabled=false
+                -Dvideobridge.rest.drain.enabled=false
+                -Dvideobridge.rest.prometheus.enabled=false
+                -Dvideobridge.rest.rtcstats.enabled=false
             TZ: ${TZ:-Asia/Bangkok}
         depends_on:
             - prosody
