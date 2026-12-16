@@ -1,0 +1,1037 @@
+<!doctype html>
+<!--
+    PROTOTYPE, throwaway. Not part of the coordinator's screen and never served: screenRoutes.ts serves only the files
+    it names. Open this file straight in a browser (double-click it).
+
+    Question it answers (wayfinder ticket #67, "Where on the screen a coordinator reopens a done encounter"): where does
+    a coordinator find an encounter that was marked done, and reopen it? How are they asked to confirm, and what do
+    they see afterwards? How does the screen show the two refusals (another open encounter for the HN; the stage before
+    done has left the pathway) and a role without Acting on `done`?
+
+    Three variants, switchable via `?variant=A|B|C`, the floating bar at the bottom, or the arrow keys. The role is
+    switched from the header's role chip, as ticket #64 settled.
+      A  Where the patient is. Right after done, the notice carries "เปิดกลับ" for 10 seconds, no confirmation. Later,
+         an encounter is reopened from wherever its patient still shows: the done chip in today's appointments, and the
+         strip of patients in their room but in no queue. Each asks to confirm in place.
+      B  A done lane. The board grows a last lane, "เสร็จสิ้นวันนี้", with today's done encounters newest first. A card
+         opens the stage panel in its done state; its foot reopens, asking to confirm in the foot. The done appointment
+         chip goes to that card.
+      C  A list of its own. "เสร็จวันนี้" in the header (and in today's figures) opens a list of today's done
+         encounters, searchable by HN. Reopening asks to confirm in a dialog that says where the card will go.
+
+    Settled before the prototype and shared by every variant: reopening is one action with no choice of stage
+    (ticket #66): back to the stage before done, at its old queue place; open to a role with Acting on `done` in the
+    encounter's center, until midnight, also for an encounter `system` marked done; refused when the HN has another
+    open encounter or when the stage before done left the pathway. A control the role may not use stays in place,
+    greyed with a lock that says why (ticket #64).
+
+    Assumed here, to react to (listed on the bar under "ประเด็น"): the screen checks the two refusals before the
+    button is pressed when it can (it knows the pathways and the encounters in Viewing); another open encounter beyond
+    Viewing is learnt only from the refusal, which then names nothing. The reopened card shows its wait since it first
+    entered the stage (the restored stageStartedAt), done stretch included.
+    All data is fake and lives in memory; nothing is saved.
+
+    Verdict (2026-12-16, with the user): variant B, whole: a done lane, the panel's foot reopening with a confirmation
+    in place, no undo in the notice. Reopening keeps ticket #66's grant (Acting on `done`), so a role that may mark
+    done without it cannot reopen; the reopened card's wait counts from the restored stageStartedAt, done stretch
+    included; a refusal for another open encounter beyond Viewing still names its clinic and stage (changed from the
+    assumption above). The resolution is on GitLab #67.
+-->
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>หน้าจอผู้ประสานงาน (prototype เปิด encounter ที่เสร็จแล้วกลับ)</title>
+    <link rel="stylesheet" href="screen.css">
+    <style>
+        body { padding-bottom: 90px; }
+        #board { display: grid; gap: 1rem; padding: 1rem 1.25rem; }
+        .muted { color: var(--muted); }
+        .small { font-size: .85rem; }
+
+        /* The role chip (ticket #64). */
+        .role { position: relative; }
+        .role-chip { align-items: center; background: var(--accent-soft); border: 1px solid transparent; border-radius: 999px; color: var(--accent); display: inline-flex; font-weight: 700; gap: .4rem; padding: .2rem .8rem; }
+        .role-chip .i { height: 1rem; width: 1rem; }
+        .role-pop { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); display: grid; gap: 2px; padding: .4rem; position: absolute; right: 0; top: calc(100% + 6px); width: 22rem; z-index: 40; }
+        .role-pop button { background: transparent; border: 0; border-radius: 8px; display: grid; justify-items: start; padding: .45rem .7rem; text-align: left; white-space: normal; }
+        .role-pop button:hover { background: var(--surface-2); }
+        .role-pop button[aria-current='true'] { background: var(--accent-soft); }
+        .role-pop .role-desc { color: var(--muted); font-size: .8rem; font-weight: 500; }
+
+        /* Locks (ticket #64, variant B). */
+        button.locked { background: var(--surface-2) !important; border-color: var(--line) !important; color: var(--faint) !important; cursor: not-allowed; }
+        .lock-line { align-items: center; color: var(--muted); display: flex; font-size: .85rem; gap: .35rem; }
+        .lock-line .i { height: .95rem; width: .95rem; }
+        .queue.outside { align-self: stretch; background: repeating-linear-gradient(-45deg, transparent 0 8px, color-mix(in srgb, var(--line) 70%, transparent) 8px 10px); border: 1.5px dashed var(--line); min-height: 14rem; }
+        .queue.outside h3 { color: var(--faint); flex-direction: column; padding: .65rem 0; }
+        .queue.outside h3 .tile, .queue.outside .col-stats, .queue.outside .col-body, .queue.outside h3 .count { display: none; }
+        .queue.outside .stage-name { writing-mode: vertical-rl; }
+
+        /* The notice with an action (A's undo). */
+        #notice { gap: .6rem; }
+        #notice-action { background: var(--surface); border: 1px solid currentColor; border-radius: 999px; color: inherit; font-weight: 700; padding: .15rem .8rem; }
+        #notice-action .i { height: .95rem; width: .95rem; }
+        #notice-bar { background: currentColor; bottom: 0; height: 3px; left: 0; opacity: .35; position: absolute; transition: width linear; }
+
+        /* What blocks a reopening, and the inline confirmation. */
+        .reopen-block { align-items: flex-start; background: var(--warn-soft); border-radius: 8px; color: var(--warn); display: flex; font-size: .85rem; font-weight: 600; gap: .4rem; padding: .35rem .55rem; }
+        .reopen-block .i { flex: none; height: 1rem; margin-top: .1rem; width: 1rem; }
+        .reopen-block button { background: transparent; border: 0; color: inherit; font-weight: 700; padding: 0; text-decoration: underline; }
+        .reopen-confirm { background: var(--accent-soft); border-radius: 8px; display: grid; gap: .4rem; padding: .5rem .65rem; }
+        .reopen-confirm p { font-size: .88rem; font-weight: 600; margin: 0; }
+        .reopen-confirm div { display: flex; gap: .4rem; }
+        .done-meta { color: var(--muted); display: flex; flex-wrap: wrap; font-size: .82rem; gap: .2rem .6rem; }
+        .done-meta b { color: var(--text); }
+
+        /* A: done appointment chips that open, and the strip's after-done line. */
+        .ap-row { align-items: center; display: flex; flex-wrap: wrap; gap: .6rem; }
+        .ap-more { background: var(--surface-2); border-radius: 8px; display: grid; flex-basis: 100%; gap: .4rem; margin: .1rem 0 .4rem 1.2rem; padding: .5rem .7rem; }
+        #appts-panel { max-width: 44rem; }
+        .ap-list { display: grid; gap: .4rem; }
+        button.ap-chip[data-state='done'][data-reopenable='true'] { opacity: 1; outline: 1.5px dashed var(--ok); }
+        .uq-done { border-top: 1px dashed var(--line); display: grid; flex-basis: 100%; gap: .35rem; margin-top: .2rem; padding-top: .4rem; }
+
+        /* B: the done lane. */
+        .queue[data-stage='done'] { --tone: var(--ok); --tone-soft: var(--ok-soft); background: color-mix(in srgb, var(--ok-soft) 45%, var(--lane)); }
+        .done-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); cursor: pointer; display: grid; gap: .25rem; margin: 0 .5rem .5rem; padding: .5rem .65rem; }
+        .done-card:hover { box-shadow: var(--shadow); }
+        .done-card .card-line { align-items: center; display: flex; gap: .5rem; }
+        .done-card .card-line b { font-variant-numeric: tabular-nums; }
+        .done-card .card-line .badge { margin-left: auto; }
+        .done-card[data-selected='true'] { box-shadow: 0 0 0 2px var(--accent); }
+        .lane-toggle { background: transparent; border: 0; color: var(--muted); font-size: .8rem; padding: 0 .7rem .4rem; text-decoration: underline; }
+
+        /* C: the list of today's done encounters. */
+        #done-list { inset: 0; position: fixed; z-index: 60; }
+        #done-list .scrim { background: rgb(13 23 34 / 35%); inset: 0; position: absolute; }
+        #done-panel { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-lg); display: grid; gap: .8rem; left: 50%; max-height: 80vh; max-width: 62rem; overflow: auto; padding: 1.1rem 1.3rem; position: absolute; top: 6vh; transform: translateX(-50%); width: calc(100% - 2rem); }
+        #done-panel h2 { align-items: center; display: flex; font-size: 1.1rem; gap: .5rem; margin: 0; }
+        .done-tools { align-items: center; display: flex; flex-wrap: wrap; gap: .6rem; }
+        .done-tools input { border: 1px solid var(--line-strong); border-radius: 8px; font: inherit; padding: .35rem .6rem; width: 14rem; }
+        .done-table { border-collapse: collapse; font-size: .9rem; width: 100%; }
+        .done-table th { color: var(--muted); font-size: .8rem; font-weight: 600; text-align: left; }
+        .done-table th, .done-table td { border-bottom: 1px solid var(--line); padding: .45rem .5rem; vertical-align: top; }
+        .done-table td:last-child { width: 17rem; }
+        #confirm { inset: 0; position: fixed; z-index: 70; }
+        #confirm .scrim { background: rgb(13 23 34 / 45%); inset: 0; position: absolute; }
+        #confirm-box { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-lg); display: grid; gap: .7rem; left: 50%; max-width: 30rem; padding: 1.2rem 1.4rem; position: absolute; top: 22vh; transform: translateX(-50%); width: calc(100% - 2rem); }
+        #confirm-box h2 { font-size: 1.1rem; margin: 0; }
+        #confirm-box ul { margin: 0; padding-left: 1.2rem; }
+        #confirm-box .row { display: flex; gap: .5rem; justify-content: flex-end; }
+
+        /* A card just reopened. */
+        @keyframes flash { 0%, 60% { box-shadow: 0 0 0 3px var(--ok), 0 0 0 9px color-mix(in srgb, var(--ok) 25%, transparent); } 100% { box-shadow: none; } }
+        .ticket[data-flash='true'] { animation: flash 3.5s ease-out; }
+
+        /* The floating switcher: not part of the design. */
+        #proto-bar { align-items: center; background: #111; border-radius: 999px; bottom: 16px; box-shadow: 0 8px 30px rgb(0 0 0 / 35%); color: #fff; display: flex; font-size: .9rem; gap: 10px; left: 50%; padding: 6px 10px; position: fixed; transform: translateX(-50%); z-index: 100; }
+        #proto-bar button { background: #333; border: 0; border-radius: 999px; color: #fff; font: inherit; min-height: 2rem; padding: 2px 12px; }
+        #proto-bar button:hover { background: #555; }
+        #proto-label { font-weight: 700; min-width: 15rem; text-align: center; }
+        #proto-notes { background: #fff; border: 1px solid #111; border-radius: 12px; bottom: 70px; box-shadow: 0 8px 30px rgb(0 0 0 / 25%); left: 50%; max-height: 60vh; max-width: 48rem; overflow: auto; padding: 1rem 1.4rem; position: fixed; transform: translateX(-50%); width: calc(100% - 2rem); z-index: 100; }
+        #proto-notes h2 { font-size: 1rem; margin: 0 0 .5rem; }
+        #proto-notes li { margin-bottom: .45rem; }
+    </style>
+</head>
+<body>
+    <svg class="sprite" aria-hidden="true" focusable="false">
+        <symbol id="i-logo" viewBox="0 0 24 24"><rect width="24" height="24" rx="7" fill="currentColor" stroke="none"/><path d="M12 6.5v11M6.5 12h11" stroke="#fff" stroke-width="2.6"/></symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+        <symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2.5h12M6 21.5h12M7 2.5c0 5 10 6 10 9.5S7 16.5 7 21.5M17 2.5c0 5-10 6-10 9.5s10 4.5 10 9.5"/></symbol>
+        <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="8" y="2.5" width="8" height="4" rx="1"/><path d="M16 4.5h2a2 2 0 0 1 2 2V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2h2M9 12h6M9 16h4"/></symbol>
+        <symbol id="i-stethoscope" viewBox="0 0 24 24"><path d="M5 3H4a1 1 0 0 0-1 1v5a5 5 0 0 0 10 0V4a1 1 0 0 0-1-1h-1M8 14v1a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/></symbol>
+        <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></symbol>
+        <symbol id="i-door" viewBox="0 0 24 24"><path d="M18 20V5a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v15M3 20h18M14.5 12v.01"/></symbol>
+        <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></symbol>
+        <symbol id="i-swap" viewBox="0 0 24 24"><path d="m8 3-4 4 4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+        <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4M12 17h.01"/></symbol>
+        <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
+        <symbol id="i-video" viewBox="0 0 24 24"><path d="m16 13 5.2 3.1a.5.5 0 0 0 .8-.4V8.3a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+        <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+        <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5"/><path d="m11 12 9.5-9.5M17 5l3 3M14.5 8.5l2 2"/></symbol>
+        <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></symbol>
+        <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M8 17v-5M13 17V8M18 17v-8"/></symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+        <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+        <symbol id="i-badge" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 17c.6-1.8 2-2.7 3.5-2.7s2.9.9 3.5 2.7M15 10h3M15 14h3"/></symbol>
+        <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+        <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4l13 8-13 8Z"/></symbol>
+    </svg>
+
+    <header class="topbar" id="topbar"></header>
+    <main id="board"></main>
+    <div id="detail" hidden><div id="scrim"></div></div>
+    <div id="appts" hidden></div>
+    <div id="done-list" hidden></div>
+    <div id="confirm" hidden></div>
+    <div id="notice" role="status" hidden style="position:fixed">
+        <svg class="i" aria-hidden="true" focusable="false"><use id="notice-icon" href="#i-info"/></svg>
+        <span id="notice-text"></span>
+        <button id="notice-action" type="button" hidden></button>
+        <button id="notice-close" type="button" class="ghost" aria-label="ปิดข้อความ"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-x"/></svg></button>
+        <span id="notice-bar"></span>
+    </div>
+
+    <div id="proto-bar">
+        <button type="button" id="proto-prev" aria-label="variant ก่อนหน้า">‹</button>
+        <span id="proto-label"></span>
+        <button type="button" id="proto-next" aria-label="variant ถัดไป">›</button>
+        <button type="button" id="proto-reset">เริ่มใหม่</button>
+        <button type="button" id="proto-notes-toggle">ประเด็น</button>
+    </div>
+    <div id="proto-notes" hidden>
+        <h2>ลองดู</h2>
+        <ul>
+            <li>กดลูกศร ✓ บนการ์ดในช่อง "รับยา" (ขั้นสุดท้าย) เพื่อ done แล้วลองเปิดกลับ</li>
+            <li>HN 2000112: มี encounter อื่นเปิดอยู่ (รอคิวอายุรกรรม) · HN 2000145: ขั้น "ชำระเงิน" ถูกเอาออกจาก pathway ของโรคเรื้อรังแล้ว</li>
+            <li>HN 1000230: walk-in ไม่มีนัด ผู้ป่วยออกจากห้องแล้ว · HN 1000188: ระบบโรงพยาบาลกด done</li>
+            <li>สลับบทบาทที่ chip บนหัวจอ: "พยาบาล ศูนย์ รพ." และ "เภสัชกร" done ได้ แต่ไม่มี Acting ที่ <code>done</code> จึงเปิดกลับไม่ได้</li>
+        </ul>
+        <h2>ประเด็นที่ prototype นี้สมมติไว้ ให้ตัดสิน</h2>
+        <ol>
+            <li><b>Undo ต้องมี Acting ที่ <code>done</code></b> (ticket #66): พยาบาลหรือเภสัชกรที่ done ได้ (เพราะทำได้ที่ขั้นก่อน done) จะ undo ความผิดของตัวเองไม่ได้ ปุ่ม undo ของเขาถูกล็อก — ยอมรับ หรือให้ undo ภายใน 10 วินาทีใช้แค่ Acting ที่ขั้นก่อน done?</li>
+            <li><b>การยืนยัน</b>: undo ทันทีหลัง done ไม่ถาม; ที่อื่นถามทุกครั้ง โดยบอกขั้นและลำดับที่การ์ดจะกลับไป</li>
+            <li><b>เวลารอบนการ์ดที่เปิดกลับ</b> นับตั้งแต่เข้าขั้นเดิมครั้งแรก รวมช่วงที่ done (stageStartedAt คืนกลับ) การ์ดที่ done ไปนานจึงกลับมาเป็นสีแดงและขึ้นหน้าคิว</li>
+            <li><b>ตรวจก่อนกด</b>: หน้าจอรู้ pathway และ encounter ใน Viewing จึงบอกเหตุที่เปิดกลับไม่ได้ก่อนกด (พร้อมปุ่มไปที่การ์ดของ encounter ที่ขวางอยู่) ถ้า encounter ที่ขวางอยู่นอก Viewing หน้าจอไม่รู้ จะรู้ตอนถูกปฏิเสธ และข้อความไม่บอกว่าอยู่ที่ไหน (ส่งต่อ ticket #69)</li>
+            <li><b>ผู้ป่วยออกจากห้องแล้ว</b>: เปิดกลับได้ การ์ดขึ้นป้าย "ไม่อยู่ในห้อง" และข้อความยืนยันบอกไว้ก่อน</li>
+            <li><b>A</b>: walk-in ที่ไม่มีนัดและออกจากห้องแล้ว พ้น 10 วินาทีไปก็หาไม่เจอที่ไหนเลย</li>
+        </ol>
+    </div>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- the layout (fake)
+const STAGES = [
+    [ 'waiting', 'รอคิว', 'clock' ], [ 'registration', 'ลงทะเบียน', 'clipboard' ],
+    [ 'intake', 'ให้ข้อมูลก่อนพบแพทย์', 'clipboard' ], [ 'examination', 'พบแพทย์', 'stethoscope' ],
+    [ 'aftercare', 'หลังพบแพทย์', 'heart' ], [ 'billing', 'ชำระเงิน', 'clipboard' ], [ 'pharmacy', 'รับยา', 'clipboard' ]
+];
+const STAGE_NAME = Object.fromEntries(STAGES.map(s => [ s[0], s[1] ]));
+STAGE_NAME.done = 'เสร็จสิ้น';
+const ALL_STAGES = [ ...STAGES.map(s => s[0]), 'done' ];
+const DEFAULT_PATH = [ 'waiting', 'registration', 'intake', 'examination', 'aftercare', 'billing', 'pharmacy', 'done' ];
+const SHORT_PATH = [ 'waiting', 'examination', 'done' ];
+/** The NCD clinic's pathway lost billing at noon (ticket #68: the layout is edited live). */
+const NCD_PATH = [ 'waiting', 'registration', 'intake', 'examination', 'aftercare', 'pharmacy', 'done' ];
+
+const CENTERS = [
+    { id: 'hosp', name: 'ศูนย์ telemed รพ.', short: 'รพ.' },
+    { id: 'comm', name: 'ศูนย์ telemed ชุมชน', short: 'ชุมชน' }
+];
+const CENTER_NAME = Object.fromEntries(CENTERS.map(c => [ c.id, c.name ]));
+const CLINICS = [
+    { id: 'med', name: 'อายุรกรรม', center: 'hosp', path: DEFAULT_PATH },
+    { id: 'gyn', name: 'นรีเวช', center: 'hosp', path: SHORT_PATH },
+    { id: 'ncd', name: 'โรคเรื้อรัง', center: 'comm', path: NCD_PATH }
+];
+const CLINIC = Object.fromEntries(CLINICS.map(c => [ c.id, c ]));
+const ME = 'สมศรี ใจดี';
+const MIN = 60 * 1000;
+
+// ---------------------------------------------------------------- the day (fake, in memory)
+let encounters, done, unqueued, appointments, seq;
+
+function seed() {
+    const now = Date.now();
+
+    seq = 100;
+    encounters = [
+        [ 'e1', '1001203', 'med', 'waiting', 420 ], [ 'e2', '1001877', 'med', 'waiting', 1380 ],
+        [ 'e3', '1002291', 'med', 'registration', 180 ], [ 'e4', '1004412', 'med', 'intake', 690 ],
+        [ 'e5', '1007781', 'med', 'examination', 300, '205' ], [ 'e7', '1005520', 'med', 'aftercare', 240 ],
+        [ 'e8', '1006614', 'med', 'billing', 760 ], [ 'e9', '1009923', 'med', 'pharmacy', 200 ],
+        [ 'e9b', '1009001', 'med', 'pharmacy', 520 ], [ 'e10', '1010045', 'gyn', 'waiting', 540 ],
+        [ 'e11', '1010388', 'gyn', 'examination', 120, '311' ], [ 'e12', '2001190', 'ncd', 'waiting', 960 ],
+        [ 'e14', '2002010', 'ncd', 'intake', 420 ], [ 'e15', '2002876', 'ncd', 'examination', 650, '402' ],
+        [ 'e17', '2003318', 'ncd', 'pharmacy', 480 ],
+        // The HN of a done encounter (d4) has started another one since.
+        [ 'e19', '2000112', 'med', 'waiting', 300 ]
+    ].map(([ id, hn, clinic, stage, waited, doctor ]) => ({ id, hn, clinic, center: CLINIC[clinic].center, stage,
+        since: now - waited * 1000, doctor, inRoom: true }));
+
+    // Today's done encounters: the stage before done, when the stage started, who marked done and when.
+    done = [
+        { id: 'd1', hn: '1000101', clinic: 'med', before: 'pharmacy', ago: 25, stageMins: 12, by: 'สมชาย รักงาน', inRoom: true },
+        { id: 'd2', hn: '1000188', clinic: 'med', before: 'billing', ago: 70, stageMins: 6, by: 'system', inRoom: false },
+        { id: 'd3', hn: '1000230', clinic: 'gyn', before: 'examination', ago: 40, stageMins: 18, by: ME, inRoom: false, doctor: '311' },
+        { id: 'd4', hn: '2000112', clinic: 'ncd', before: 'pharmacy', ago: 95, stageMins: 9, by: 'system', inRoom: false },
+        { id: 'd5', hn: '2000145', clinic: 'ncd', before: 'billing', ago: 150, stageMins: 7, by: 'ปราณี สุขใจ', inRoom: false },
+        { id: 'd6', hn: '2000177', clinic: 'ncd', before: 'aftercare', ago: 15, stageMins: 4, by: ME, inRoom: true }
+    ].map(d => ({ ...d, center: CLINIC[d.clinic].center, doneAt: now - d.ago * MIN, since: now - (d.ago + d.stageMins) * MIN }));
+
+    // Patients in their own room with no open encounter: two are there after their done.
+    unqueued = [
+        { hn: '1011120', since: now - 380 * 1000, appointment: 'gyn' },
+        { hn: '3000918', since: now - 240 * 1000 },
+        { hn: '1000101', since: now - 25 * MIN, after: 'd1' },
+        { hn: '2000177', since: now - 15 * MIN, after: 'd6' }
+    ];
+    appointments = [
+        { hn: '1000188', clinic: 'med', time: '08:30' }, { hn: '1000101', clinic: 'med', time: '09:00' },
+        { hn: '1001203', clinic: 'med', time: '09:30' }, { hn: '1011120', clinic: 'gyn', time: '10:30' },
+        { hn: '1011544', clinic: 'med', time: '11:00' }, { hn: '2000112', clinic: 'ncd', time: '08:45' },
+        { hn: '2000145', clinic: 'ncd', time: '09:15' }, { hn: '2001190', clinic: 'ncd', time: '10:00' },
+        { hn: '2004519', clinic: 'ncd', time: '13:00' }
+    ];
+}
+
+// ---------------------------------------------------------------- the roles (tickets #61, #64)
+const rect = (centers, stages) => ({ centers, stages });
+const ROLES = [
+    { id: 'all', name: 'ทุกศูนย์และทุกขั้น', view: rect([ 'hosp', 'comm' ], ALL_STAGES), act: rect([ 'hosp', 'comm' ], ALL_STAGES) },
+    { id: 'nurse-hosp', name: 'พยาบาล ศูนย์ รพ.',
+        view: rect([ 'hosp' ], ALL_STAGES), act: rect([ 'hosp' ], [ 'waiting', 'registration', 'intake', 'aftercare' ]) },
+    { id: 'pharmacist', name: 'เภสัชกร ทั้งสองศูนย์',
+        view: rect([ 'hosp', 'comm' ], [ 'aftercare', 'billing', 'pharmacy', 'done' ]), act: rect([ 'hosp', 'comm' ], [ 'pharmacy' ]) },
+    { id: 'coord-comm', name: 'ผู้ประสานงานศูนย์ชุมชน (เห็น รพ. ด้วย)',
+        view: rect([ 'hosp', 'comm' ], ALL_STAGES), act: rect([ 'comm' ], ALL_STAGES) },
+    { id: 'no-done', name: 'ผู้ประสานงาน รพ. (ไม่เห็นขั้นเสร็จสิ้น)',
+        view: rect([ 'hosp' ], STAGES.map(s => s[0])), act: rect([ 'hosp' ], STAGES.map(s => s[0])) }
+];
+
+// ---------------------------------------------------------------- prototype state
+const VARIANTS = [ [ 'A', 'ตามตัวผู้ป่วย (undo + chip นัด)' ], [ 'B', 'ช่องเสร็จสิ้นบนกระดาน' ], [ 'C', 'รายการเสร็จวันนี้' ] ];
+const params = new URLSearchParams(location.search);
+let variant = VARIANTS.some(v => v[0] === params.get('variant')) ? params.get('variant') : 'A';
+let roleId = ROLES.some(r => r.id === params.get('role')) ? params.get('role') : 'all';
+let confirming;
+let flashId;
+let openSheetId;
+let doneLaneOpen = true;
+let listQuery = '';
+let expandedChip;
+
+const role = () => ROLES.find(r => r.id === roleId);
+const sees = (center, stage) => role().view.centers.includes(center) && role().view.stages.includes(stage);
+const acts = (center, stage) => role().act.centers.includes(center) && role().act.stages.includes(stage);
+const seesStage = stage => role().view.stages.includes(stage);
+const seesCenter = center => role().view.centers.includes(center);
+const visible = () => encounters.filter(e => sees(e.center, e.stage));
+const doneSeen = () => done.filter(d => sees(d.center, 'done')).sort((a, b) => b.doneAt - a.doneAt);
+
+// ---------------------------------------------------------------- helpers
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ic = (name, extra = '') => `<svg class="i ${extra}" aria-hidden="true" focusable="false"><use href="#i-${name}"/></svg>`;
+const waitOf = e => (Date.now() - e.since) / 1000;
+const tierOf = s => s >= 900 ? 'long' : s >= 600 ? 'warn' : 'ok';
+const mins = s => s >= 3600 ? `${Math.floor(s / 3600)} ชม. ${Math.round((s % 3600) / 60)} น.` : `${Math.max(1, Math.round(s / 60))} น.`;
+const clock = t => new Date(t).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+const ago = t => `${mins((Date.now() - t) / 1000)} ที่แล้ว`;
+const byName = d => d.by === 'system' ? 'ระบบโรงพยาบาล' : d.by === ME ? `${ME} (คุณ)` : d.by;
+const nextOf = e => { const p = CLINIC[e.clinic].path; return p[p.indexOf(e.stage) + 1] ?? 'done'; };
+
+let noticeTimer;
+function say(text, tone = 'ok', action) {
+    const n = $('notice');
+    const bar = $('notice-bar');
+    const time = action ? 10000 : 4500;
+
+    n.hidden = false;
+    n.dataset.tone = tone;
+    $('notice-text').textContent = text;
+    $('notice-icon').setAttribute('href', tone === 'ok' ? '#i-check' : tone === 'lock' ? '#i-lock' : tone === 'warn' ? '#i-alert' : '#i-info');
+    $('notice-action').hidden = !action;
+    if (action) {
+        $('notice-action').innerHTML = action.html;
+        $('notice-action').className = action.locked ? 'locked' : '';
+        $('notice-action').title = action.locked ? action.why : '';
+        $('notice-action').onclick = () => {
+            if (action.locked) {
+                say(action.why, 'lock');
+            } else {
+                n.hidden = true;
+                action.run();
+            }
+        };
+    }
+    bar.style.transition = 'none';
+    bar.style.width = action ? '100%' : '0';
+    if (action) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            bar.style.transition = `width ${time}ms linear`;
+            bar.style.width = '0';
+        }));
+    }
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { n.hidden = true; }, time);
+}
+$('notice-close').onclick = () => { $('notice').hidden = true; };
+
+/** A control the role may not use stays in place, greyed, with a lock that says why (ticket #64). */
+function control(allowed, html, cls, attrs, reason) {
+    if (allowed) {
+        return `<button type="button" class="${cls}" ${attrs}>${html}</button>`;
+    }
+
+    return `<button type="button" class="${cls} locked" data-why="${esc(reason)}" aria-disabled="true" title="${esc(reason)}">${ic('lock')}${html.replace(/<svg[\s\S]*?<\/svg>/, '')}</button>`;
+}
+
+const lockWhy = (center, stage) => `บทบาท "${role().name}" ดูได้ แต่ทำไม่ได้ที่ขั้น ${STAGE_NAME[stage]} ของ${CENTER_NAME[center]}`;
+const reopenWhy = d => `บทบาท "${role().name}" เปิดกลับไม่ได้: ต้องทำได้ที่ขั้นเสร็จสิ้นของ${CENTER_NAME[d.center]}`;
+
+// ---------------------------------------------------------------- reopening (ticket #66), in memory
+const otherOpen = d => encounters.find(e => e.hn === d.hn);
+
+/** What the screen can tell before the button is pressed: it knows the pathways and the encounters in Viewing. */
+function precheck(d) {
+    if (!CLINIC[d.clinic].path.includes(d.before)) {
+        return { text: `เปิดกลับไม่ได้: ขั้น "${STAGE_NAME[d.before]}" ไม่อยู่ใน pathway ของ${CLINIC[d.clinic].name}แล้ว` };
+    }
+    const other = otherOpen(d);
+
+    if (other && sees(other.center, other.stage)) {
+        return { text: `เปิดกลับไม่ได้: HN ${d.hn} มี encounter อื่นเปิดอยู่ (${CLINIC[other.clinic].name}, ${STAGE_NAME[other.stage]})`, go: other.id };
+    }
+
+    return undefined;
+}
+
+/** Where the card goes back: its stage, and its place by the restored stageStartedAt. */
+function placeOf(d) {
+    const ahead = encounters.filter(e => e.stage === d.before && e.since < d.since).length;
+
+    return ahead + 1;
+}
+
+function sentence(d) {
+    return `HN ${d.hn} จะกลับไปขั้น "${STAGE_NAME[d.before]}" ${CLINIC[d.clinic].name} ลำดับที่ ${placeOf(d)} (ที่เดิม)`;
+}
+
+/** The reopen button, or what stops it: a lock, a precheck, or the inline confirmation. */
+function reopenControl(d, { inline = true } = {}) {
+    if (!acts(d.center, 'done')) {
+        return control(false, 'เปิดกลับ', 'secondary', '', reopenWhy(d));
+    }
+    const block = precheck(d);
+
+    if (block) {
+        return `<div class="reopen-block">${ic('alert')}<span>${esc(block.text)}${block.go ? ` · <button type="button" data-goto="${block.go}">ไปที่การ์ดนั้น</button>` : ''}</span></div>`;
+    }
+    if (inline && confirming === d.id) {
+        return `<div class="reopen-confirm"><p>${esc(sentence(d))}${d.inRoom ? '' : ' · ผู้ป่วยไม่อยู่ในห้องแล้ว'}</p>
+            <div><button type="button" class="primary" data-reopen-yes="${d.id}">${ic('swap')}เปิดกลับ</button><button type="button" class="secondary" data-reopen-no>ไม่</button></div></div>`;
+    }
+
+    return `<button type="button" class="secondary" data-reopen="${d.id}" title="${esc(sentence(d))}">${ic('swap')}เปิดกลับไป ${STAGE_NAME[d.before]}</button>`;
+}
+
+/** What the service does: refuses, or reopens. The other open encounter may lie beyond Viewing. */
+function reopen(id) {
+    const d = done.find(x => x.id === id);
+
+    confirming = undefined;
+    if (!d) {
+        return;
+    }
+    const other = otherOpen(d);
+
+    if (other) {
+        say(sees(other.center, other.stage)
+            ? `เปิด HN ${d.hn} กลับไม่ได้: มี encounter อื่นเปิดอยู่ (${CLINIC[other.clinic].name}, ${STAGE_NAME[other.stage]})`
+            : `เปิด HN ${d.hn} กลับไม่ได้: HN นี้มี encounter อื่นเปิดอยู่ นอกบทบาทนี้ ให้ผู้ที่ดูแลจัดการก่อน`, 'warn');
+        render();
+
+        return;
+    }
+    if (!CLINIC[d.clinic].path.includes(d.before)) {
+        say(`เปิด HN ${d.hn} กลับไม่ได้: ขั้น "${STAGE_NAME[d.before]}" ไม่อยู่ใน pathway แล้ว`, 'warn');
+        render();
+
+        return;
+    }
+    const place = placeOf(d);
+    const e = { id: `r${seq++}`, hn: d.hn, clinic: d.clinic, center: d.center, stage: d.before, since: d.since,
+        doctor: d.doctor, inRoom: d.inRoom };
+
+    done = done.filter(x => x !== d);
+    unqueued = unqueued.filter(u => u.after !== d.id);
+    encounters.push(e);
+    flashId = e.id;
+    closeAll();
+    render();
+    say(`เปิด HN ${d.hn} กลับไปขั้น "${STAGE_NAME[d.before]}" แล้ว ลำดับที่ ${place}${d.inRoom ? '' : ' · ผู้ป่วยไม่อยู่ในห้อง'}`, 'ok');
+    queueMicrotask(() => document.querySelector(`.ticket[data-encounter="${e.id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+}
+
+function markDone(e) {
+    const d = { id: `d${seq++}`, hn: e.hn, clinic: e.clinic, center: e.center, before: e.stage, since: e.since,
+        doneAt: Date.now(), by: ME, inRoom: e.inRoom, doctor: e.doctor };
+
+    encounters = encounters.filter(x => x !== e);
+    done.push(d);
+    if (e.inRoom) {
+        unqueued.push({ hn: e.hn, since: Date.now(), after: d.id });
+    }
+    closeAll();
+    render();
+    const text = `HN ${e.hn} เสร็จสิ้นแล้ว`;
+
+    if (variant === 'A') {
+        say(text, 'ok', { html: `${ic('swap')} เปิดกลับ`, locked: !acts(d.center, 'done'), why: reopenWhy(d), run: () => reopen(d.id) });
+    } else if (variant === 'B') {
+        say(seesStage('done') ? `${text} · อยู่ในช่อง "เสร็จสิ้นวันนี้"` : text, 'ok');
+    } else {
+        say(seesStage('done') ? `${text} · ดูได้ที่ "เสร็จวันนี้" บนหัวจอ` : text, 'ok');
+    }
+}
+
+// ---------------------------------------------------------------- the header
+function drawHeader() {
+    const r = role();
+    const vis = visible();
+    const outstanding = appointments.filter(a => seesCenter(CLINIC[a.clinic].center) && apptState(a) !== 'done' && apptState(a) !== 'serving');
+    const doneStat = variant === 'C' && seesStage('done')
+        ? `<button id="stat-done" type="button" class="stat" data-tone="ok">${ic('check')}<strong>${doneSeen().length}</strong><span class="stat-label">เสร็จวันนี้</span></button>` : '';
+
+    $('topbar').innerHTML = `
+        <div class="brand">${ic('logo', 'brand-mark')}<div><h1>หน้าจอผู้ประสานงาน</h1><p class="tagline">คิว ห้อง และเจ้าหน้าที่ ในหน้าเดียว</p></div></div>
+        <div id="head">
+            <div class="stats" role="group" aria-label="สรุป">
+                <div class="stat" data-tone="warn">${ic('clock')}<strong>${vis.filter(e => e.stage === 'waiting').length}</strong><span class="stat-label">รอคิว</span></div>
+                <button id="stat-appt" type="button" class="stat" data-tone="appt">${ic('calendar')}<strong>${outstanding.length}</strong><span class="stat-label">นัดรอรับบริการ</span></button>
+                <div class="stat" data-tone="accent">${ic('stethoscope')}<strong>${vis.filter(e => e.stage !== 'waiting').length}</strong><span class="stat-label">ระหว่างบริการ</span></div>
+                ${doneStat}
+            </div>
+            <div id="who">
+                <div class="role">
+                    <button id="role-chip" type="button" class="role-chip">${ic('badge')}<span>${esc(r.name)}</span>${ic('chev')}</button>
+                    <div id="role-pop" class="role-pop" hidden>
+                        ${ROLES.map(x => `<button type="button" data-role="${x.id}" aria-current="${x.id === roleId}"><b>${esc(x.name)}</b><span class="role-desc">${esc(describe(x))}</span></button>`).join('')}
+                    </div>
+                </div>
+                <span class="user"><span class="avatar" aria-hidden="true">สม</span><span id="who-name">${ME}</span></span>
+            </div>
+        </div>`;
+}
+
+function describe(r) {
+    const list = ({ centers, stages }) => !centers.length || !stages.length ? 'ไม่มี'
+        : `${centers.length === CENTERS.length ? 'ทุกศูนย์' : centers.map(id => CENTERS.find(x => x.id === id).short).join(', ')} × ${stages.length === ALL_STAGES.length ? 'ทุกขั้น' : stages.map(id => STAGE_NAME[id]).join(', ')}`;
+
+    return `เห็น: ${list(r.view)} · ทำได้: ${list(r.act)}`;
+}
+
+// ---------------------------------------------------------------- the board
+function render() {
+    const p = new URLSearchParams(location.search);
+
+    p.set('variant', variant);
+    p.set('role', roleId);
+    history.replaceState(null, '', `?${p}`);
+    $('proto-label').textContent = `${variant} · ${VARIANTS.find(v => v[0] === variant)[1]}`;
+    drawHeader();
+    $('board').innerHTML = `
+        <div id="board-bar"><span class="board-bar-label muted small">ทุกคลินิก</span>
+            <button id="today-toggle" type="button" class="secondary">${ic('chart')}<span>สถิติวันนี้${seesStage('done') ? ` · เสร็จ ${doneSeen().length}` : ''}</span></button></div>
+        <div id="today-slot"></div>
+        ${drawUnqueued()}
+        <section id="queues"><div id="queue-list">${drawLanes()}</div></section>`;
+    if (!$('appts').hidden) {
+        openAppointments();
+    }
+    if (!$('done-list').hidden) {
+        openDoneList();
+    }
+    if (openSheetId) {
+        openSheetId.startsWith('d') ? openDoneSheet(openSheetId) : openSheet(openSheetId);
+    }
+    flashId = undefined;
+}
+
+function drawUnqueued() {
+    const seen = unqueued.filter(u => {
+        const d = u.after && done.find(x => x.id === u.after);
+        const center = d ? d.center : u.appointment ? CLINIC[u.appointment].center : undefined;
+
+        return center ? sees(center, 'waiting') : seesStage('waiting');
+    });
+
+    if (!seen.length) {
+        return '';
+    }
+    const card = u => {
+        const d = u.after && done.find(x => x.id === u.after);
+        const hasAppt = appointments.some(a => a.hn === u.hn);
+        const badge = d
+            ? hasAppt ? `<span class="badge uq-appointment" data-appointment="all_seen">${ic('check')}พบครบทุกนัดแล้ว</span>` : '<span class="badge uq-appointment">ไม่มีนัดวันนี้</span>'
+            : u.appointment ? `<span class="badge uq-appointment">${ic('calendar')}นัด ${CLINIC[u.appointment].name}</span>` : '<span class="badge uq-appointment">ไม่มีนัดวันนี้</span>';
+        const after = variant === 'A' && d && sees(d.center, 'done') ? `<div class="uq-done">
+            <span class="done-meta">${ic('check')}<span>เพิ่งเสร็จ <b>${CLINIC[d.clinic].name}</b> ${clock(d.doneAt)} โดย ${esc(byName(d))} · ก่อนเสร็จอยู่ขั้น <b>${STAGE_NAME[d.before]}</b></span></span>
+            ${reopenControl(d)}</div>` : '';
+
+        return `<div class="uq-card" data-tier="${tierOf(waitOf(u))}" style="flex-wrap:wrap"><b class="uq-hn">${u.hn}</b>
+            <span class="uq-wait">${ic('clock')}<span class="wait">${mins(waitOf(u))}</span></span>${badge}
+            <div class="uq-action"><button type="button" class="primary" data-start="${u.hn}">${ic('play')}เริ่ม encounter</button></div>${after}</div>`;
+    };
+
+    return `<section id="unqueued" aria-label="ผู้ป่วยที่ยังไม่เข้าคิว"><h2 class="uq-head">${ic('door')}<span>อยู่ในห้องแต่ยังไม่เข้าคิว</span><span class="count">${seen.length}</span></h2>
+        <div class="uq-list">${seen.map(card).join('')}</div></section>`;
+}
+
+function ticket(e, position) {
+    const can = acts(e.center, e.stage);
+    const to = nextOf(e);
+    const toName = to === 'done' ? 'เสร็จสิ้น' : `ส่งต่อไป ${STAGE_NAME[to]}`;
+    const go = control(can, ic(to === 'done' ? 'check' : 'arrow'), 'card-go primary', `data-go="${e.id}" title="${toName}" aria-label="${toName}"`, lockWhy(e.center, e.stage));
+    const tier = tierOf(waitOf(e));
+
+    return `<div class="ticket" data-encounter="${e.id}" data-tier="${tier === 'ok' ? '' : tier}" data-flash="${e.id === flashId}" data-not-in-room="${!e.inRoom}" data-selected="${openSheetId === e.id}">
+        <div class="queue-entry"><div class="card-line"><span class="position">${position + 1}</span><button type="button" class="hn-link">${e.hn}</button>
+        <span class="card-end"><span class="wait">${ic('clock')}<span>${mins(waitOf(e))}</span></span>${go}</span></div>
+        <div class="card-badges"><span class="badge clinic">${CLINIC[e.clinic].name}</span>${e.doctor ? `<span class="badge clinic">แพทย์ ${e.doctor}</span>` : ''}${e.inRoom ? '' : '<span class="badge not-in-room">ไม่อยู่ในห้อง</span>'}</div></div></div>`;
+}
+
+function drawLanes() {
+    const vis = visible();
+    const cols = [];
+    const lanes = STAGES.map(([ id, name, iconName ]) => {
+        if (!seesStage(id)) {
+            cols.push('2.8rem');
+
+            return `<div class="queue outside" data-stage="${id}"><h3>${ic('lock')}<span class="stage-name">${name} · นอกบทบาท</span></h3></div>`;
+        }
+        const list = vis.filter(e => e.stage === id).sort((a, b) => a.since - b.since);
+
+        cols.push(list.length ? 'minmax(13rem, 22rem)' : '2.8rem');
+
+        return `<div class="queue ${list.length ? '' : 'collapsed'}" data-stage="${id}">
+            <h3><span class="tile">${ic(iconName)}</span><span class="stage-name">${name}</span><span class="count">${list.length}</span></h3>
+            <div class="col-stats"></div><div class="col-body">${list.map(ticket).join('')}</div></div>`;
+    });
+
+    if (variant === 'B') {
+        lanes.push(drawDoneLane(cols));
+    }
+    queueMicrotask(() => { $('queue-list') && ($('queue-list').style.gridTemplateColumns = cols.join(' ')); });
+
+    return lanes.join('');
+}
+
+// ---------------------------------------------------------------- B: the done lane
+function drawDoneLane(cols) {
+    if (!seesStage('done')) {
+        cols.push('2.8rem');
+
+        return `<div class="queue outside" data-stage="done"><h3>${ic('lock')}<span class="stage-name">เสร็จสิ้นวันนี้ · นอกบทบาท</span></h3></div>`;
+    }
+    const list = doneSeen();
+
+    cols.push(doneLaneOpen ? 'minmax(14rem, 20rem)' : '2.8rem');
+    if (!doneLaneOpen) {
+        return `<div class="queue collapsed" data-stage="done" data-toggle-done style="cursor:pointer" title="กดเพื่อดู"><h3><span class="count">${list.length}</span><span class="stage-name">เสร็จสิ้นวันนี้</span></h3></div>`;
+    }
+
+    return `<div class="queue" data-stage="done">
+        <h3><span class="tile">${ic('check')}</span><span class="stage-name">เสร็จสิ้นวันนี้</span><span class="count">${list.length}</span></h3>
+        <button type="button" class="lane-toggle" data-toggle-done>ย่อช่องนี้</button>
+        <div class="col-body">${list.map(d => `<div class="done-card" data-done="${d.id}" data-selected="${openSheetId === d.id}">
+            <div class="card-line"><b>${d.hn}</b><span class="small muted">${clock(d.doneAt)}</span><span class="badge clinic">${CLINIC[d.clinic].name}</span></div>
+            <span class="done-meta"><span>ก่อนเสร็จ: <b>${STAGE_NAME[d.before]}</b></span><span>โดย ${esc(byName(d))}</span>${d.inRoom ? '' : '<span>ออกจากห้องแล้ว</span>'}</span>
+            ${precheck(d) ? `<span class="lock-line">${ic('alert')}เปิดกลับไม่ได้</span>` : ''}</div>`).join('') || '<p class="muted small" style="padding:0 .7rem">ยังไม่มี</p>'}</div></div>`;
+}
+
+function openDoneSheet(id) {
+    const d = done.find(x => x.id === id);
+
+    if (!d || !sees(d.center, 'done')) {
+        closeAll();
+
+        return;
+    }
+    openSheetId = id;
+    const path = CLINIC[d.clinic].path;
+    const at = path.indexOf(d.before);
+    const steps = path.map((s, i) => {
+        const state = s === 'done' ? 'current' : 'past';
+        const gone = s !== 'done' && at < 0 ? '' : '';
+
+        return `<li class="step ${s === d.before ? 'target' : ''}" data-state="${state}"><div class="step-pick"><span class="step-mark">${s === 'done' ? ic('check') : i + 1}</span><span class="step-name">${STAGE_NAME[s]}${gone}</span>${s === 'done' ? '<span class="sheet-tag">อยู่ที่นี่</span>' : s === d.before ? '<span class="sheet-tag">จะกลับไป</span>' : ''}</div></li>`;
+    }).join('') + (at < 0 ? `<li class="step target" data-state="future"><div class="step-pick"><span class="step-mark">${ic('x')}</span><span class="step-name">${STAGE_NAME[d.before]} <span class="small muted">(ไม่อยู่ใน pathway แล้ว)</span></span></div></li>` : '');
+    const foot = !acts(d.center, 'done') ? control(false, 'เปิดกลับ', 'stage-go primary', '', reopenWhy(d))
+        : precheck(d) ? '' : confirming === d.id
+            ? `<div class="reopen-confirm" style="flex:1"><p>${esc(sentence(d))}${d.inRoom ? '' : ' · ผู้ป่วยไม่อยู่ในห้องแล้ว'}</p><div><button type="button" class="primary" data-reopen-yes="${d.id}">${ic('swap')}ยืนยัน เปิดกลับ</button><button type="button" class="secondary" data-reopen-no>ไม่</button></div></div>`
+            : `<button type="button" class="stage-go primary" data-reopen="${d.id}">${ic('swap')}เปิดกลับไป ${STAGE_NAME[d.before]}</button>`;
+    const block = precheck(d);
+    const alerts = [
+        acts(d.center, 'done') ? '' : `<div class="sheet-alert" data-kind="not-in-room">${ic('lock')}<span>${esc(reopenWhy(d))}</span></div>`,
+        block && acts(d.center, 'done') ? `<div class="sheet-alert" data-kind="not-in-room">${ic('alert')}<span>${esc(block.text)}${block.go ? ` · <button type="button" class="ghost" style="padding:0;text-decoration:underline;color:inherit" data-goto="${block.go}">ไปที่การ์ดนั้น</button>` : ''}</span></div>` : '',
+        d.inRoom ? '' : `<div class="sheet-alert" data-kind="info" style="background:var(--surface-2)">${ic('info')}<span>ผู้ป่วยออกจากห้องแล้ว: เปิดกลับได้ การ์ดจะขึ้นว่าไม่อยู่ในห้อง</span></div>`
+    ].join('');
+
+    $('detail').querySelector('.sheet')?.remove();
+    $('detail').insertAdjacentHTML('beforeend', `<aside class="sheet" role="dialog" aria-modal="true">
+        <div class="sheet-head"><div class="sheet-top"><div class="sheet-title"><span class="sheet-eyebrow">ผู้ป่วย HN · เสร็จสิ้นแล้ว</span><span class="sheet-hn hn-link">${d.hn}</span></div>
+            <button type="button" class="sheet-close ghost" aria-label="ปิด">${ic('x')}</button></div>
+            <div class="sheet-alerts">${alerts}</div>
+            <dl class="facts">
+                <div><dt>ศูนย์</dt><dd>${CENTER_NAME[d.center]}</dd></div><div><dt>คลินิก</dt><dd>${CLINIC[d.clinic].name}</dd></div>
+                <div><dt>เสร็จเมื่อ</dt><dd>${clock(d.doneAt)} (${ago(d.doneAt)})</dd></div><div><dt>โดย</dt><dd>${esc(byName(d))}</dd></div>
+                <div><dt>ก่อนเสร็จ</dt><dd>${STAGE_NAME[d.before]}</dd></div><div><dt>แพทย์</dt><dd>${d.doctor ?? '–'}</dd></div>
+            </dl></div>
+        <div class="sheet-body"><section class="sheet-section stages"><h3>${ic('swap')}<span>ขั้นของผู้ป่วย</span></h3><ol class="steps">${steps}</ol>
+            <p class="small muted">เปิดกลับได้ถึงเที่ยงคืน ไปที่ขั้นก่อนเสร็จเท่านั้น ถ้าจะไปขั้นอื่น ให้เปิดกลับแล้วเปลี่ยนขั้นตามปกติ</p></section></div>
+        <div class="sheet-foot">${foot}</div></aside>`);
+    $('detail').hidden = false;
+}
+
+// ---------------------------------------------------------------- the stage panel of an open encounter (simplified)
+function openSheet(id) {
+    const e = encounters.find(x => x.id === id);
+
+    if (!e || !sees(e.center, e.stage)) {
+        closeAll();
+
+        return;
+    }
+    openSheetId = id;
+    const can = acts(e.center, e.stage);
+    const reason = lockWhy(e.center, e.stage);
+    const path = CLINIC[e.clinic].path.filter(s => s !== 'done');
+    const at = path.indexOf(e.stage);
+    const to = nextOf(e);
+    const steps = path.map((s, i) => `<li class="step ${s === to ? 'target' : ''}" data-state="${i < at ? 'past' : i === at ? 'current' : 'future'}"><div class="step-pick"><span class="step-mark">${i < at ? ic('check') : i + 1}</span><span class="step-name">${STAGE_NAME[s]}</span>${i === at ? '<span class="sheet-tag">อยู่ที่นี่</span>' : s === to ? '<span class="sheet-tag">จะส่งไป</span>' : ''}</div></li>`).join('');
+
+    $('detail').querySelector('.sheet')?.remove();
+    $('detail').insertAdjacentHTML('beforeend', `<aside class="sheet" role="dialog" aria-modal="true">
+        <div class="sheet-head"><div class="sheet-top"><div class="sheet-title"><span class="sheet-eyebrow">ผู้ป่วย HN</span><span class="sheet-hn hn-link">${e.hn}</span></div>
+            <button type="button" class="sheet-close ghost" aria-label="ปิด">${ic('x')}</button></div>
+            <div class="sheet-alerts">${can ? '' : `<div class="sheet-alert" data-kind="not-in-room">${ic('lock')}<span>${esc(reason)}</span></div>`}${e.inRoom ? '' : `<div class="sheet-alert" data-kind="not-in-room">${ic('door')}<span>ผู้ป่วยไม่อยู่ในห้อง</span></div>`}</div>
+            <dl class="facts"><div><dt>คลินิก</dt><dd>${CLINIC[e.clinic].name}</dd></div><div><dt>ขั้นปัจจุบัน</dt><dd>${STAGE_NAME[e.stage]}</dd></div>
+                <div><dt>รอมาแล้ว</dt><dd>${mins(waitOf(e))}</dd></div><div><dt>แพทย์</dt><dd>${e.doctor ?? '–'}</dd></div></dl></div>
+        <div class="sheet-body"><section class="sheet-section stages"><h3>${ic('swap')}<span>เปลี่ยนขั้น</span></h3><ol class="steps">${steps}</ol></section></div>
+        <div class="sheet-foot">
+            ${control(can, `${ic('arrow')}${to === 'done' ? 'เสร็จสิ้น' : `ส่งไป ${STAGE_NAME[to]}`}`, 'stage-go primary', `data-go="${e.id}"`, reason)}
+            ${to === 'done' ? '' : control(can, `${ic('check')}เสร็จสิ้น`, 'stage-done secondary', `data-done-now="${e.id}"`, reason)}</div></aside>`);
+    $('detail').hidden = false;
+}
+
+function closeAll() {
+    openSheetId = undefined;
+    $('detail').hidden = true;
+    $('detail').querySelector('.sheet')?.remove();
+}
+
+// ---------------------------------------------------------------- the appointments popup
+function apptState(a) {
+    if (encounters.some(e => e.hn === a.hn && e.clinic === a.clinic)) {
+        return 'serving';
+    }
+    if (done.some(d => d.hn === a.hn && d.clinic === a.clinic)) {
+        return 'done';
+    }
+
+    return unqueued.some(u => u.hn === a.hn) ? 'in_room' : 'absent';
+}
+
+function openAppointments() {
+    const seen = appointments.filter(a => seesCenter(CLINIC[a.clinic].center)).sort((a, b) => a.time.localeCompare(b.time));
+    const label = { absent: 'ยังไม่เข้าห้อง', done: 'เสร็จแล้ว', in_room: 'อยู่ในห้อง ยังไม่เริ่ม', serving: 'ระหว่างบริการ' };
+    const row = a => {
+        const state = apptState(a);
+        const d = state === 'done' ? done.find(x => x.hn === a.hn && x.clinic === a.clinic) : undefined;
+        const canOpen = d && sees(d.center, 'done');
+        const more = variant === 'A' && d && expandedChip === a.hn && canOpen ? `<div class="ap-more">
+            <span class="done-meta"><span>เสร็จ <b>${clock(d.doneAt)}</b> โดย ${esc(byName(d))}</span><span>ก่อนเสร็จอยู่ขั้น <b>${STAGE_NAME[d.before]}</b></span>${d.inRoom ? '<span>ยังอยู่ในห้อง</span>' : '<span>ออกจากห้องแล้ว</span>'}</span>
+            ${reopenControl(d)}</div>` : '';
+        const hint = d && variant !== 'A' && canOpen ? `<span class="small muted">${variant === 'B' ? 'กดเพื่อไปที่การ์ดในช่องเสร็จสิ้น' : 'กดเพื่อดูในรายการเสร็จวันนี้'}</span>` : '';
+
+        return `<div class="ap-row"><button type="button" class="ap-chip" data-state="${state}" data-appt="${a.hn}" data-reopenable="${Boolean(canOpen)}"><i class="ap-dot"></i><span class="ap-time">${a.time}</span><span class="ap-name">HN ${a.hn}</span></button>
+            <span class="small muted">${CLINIC[a.clinic].name} · ${label[state]}</span>${hint}${more}</div>`;
+    };
+
+    $('appts').innerHTML = `<div id="appts-scrim"></div><section id="appts-panel" class="panel" role="dialog">
+        <div class="ap-head"><h2>${ic('calendar')}<span>นัด telemed วันนี้</span><span class="count">${seen.length}</span></h2>
+        <button id="appts-close" type="button" class="secondary">ปิด</button></div>
+        ${variant === 'A' ? `<p class="small muted">${ic('info')} นัดที่เสร็จแล้ว (ขอบประ) กดเพื่อดูและเปิดกลับ</p>` : ''}
+        <div class="ap-list">${seen.map(row).join('')}</div></section>`;
+    $('appts').hidden = false;
+}
+
+// ---------------------------------------------------------------- C: the list of today's done encounters
+function openDoneList() {
+    const q = listQuery.trim();
+    const list = doneSeen().filter(d => !q || d.hn.includes(q));
+
+    $('done-list').innerHTML = `<div class="scrim" data-close-list></div><section id="done-panel" role="dialog" aria-modal="true">
+        <h2>${ic('check')}เสร็จวันนี้ <span class="count">${doneSeen().length}</span><button type="button" class="secondary" style="margin-left:auto" data-close-list>ปิด</button></h2>
+        <div class="done-tools"><input id="done-search" type="search" placeholder="ค้นด้วย HN" value="${esc(listQuery)}">
+            <span class="small muted">เปิดกลับได้ถึงเที่ยงคืน ไปที่ขั้นก่อนเสร็จ ที่ลำดับเดิม</span></div>
+        <table class="done-table"><thead><tr><th>HN</th><th>คลินิก</th><th>เสร็จเมื่อ</th><th>โดย</th><th>ก่อนเสร็จ</th><th>ผู้ป่วย</th><th></th></tr></thead>
+        <tbody>${list.map(d => `<tr><td><b>${d.hn}</b></td><td>${CLINIC[d.clinic].name}<br><span class="small muted">${CENTERS.find(c => c.id === d.center).short}</span></td>
+            <td>${clock(d.doneAt)}<br><span class="small muted">${ago(d.doneAt)}</span></td><td>${esc(byName(d))}</td><td>${STAGE_NAME[d.before]}</td>
+            <td>${d.inRoom ? 'อยู่ในห้อง' : '<span class="muted">ออกแล้ว</span>'}</td><td>${reopenControl(d, { inline: false })}</td></tr>`).join('')
+            || '<tr><td colspan="7" class="muted">ไม่มี</td></tr>'}</tbody></table>
+        ${role().view.centers.length < CENTERS.length ? `<p class="lock-line">${ic('lock')}encounter ที่เสร็จใน${CENTERS.filter(c => !seesCenter(c.id)).map(c => c.name).join(', ')} อยู่นอกบทบาทนี้</p>` : ''}
+    </section>`;
+    $('done-list').hidden = false;
+    const input = $('done-search');
+
+    input.oninput = () => {
+        listQuery = input.value;
+        openDoneList();
+        $('done-search').focus();
+        $('done-search').setSelectionRange(listQuery.length, listQuery.length);
+    };
+}
+
+function openConfirm(d) {
+    $('confirm').innerHTML = `<div class="scrim" data-confirm-no></div><section id="confirm-box" role="alertdialog" aria-modal="true">
+        <h2>เปิด HN ${d.hn} กลับ?</h2>
+        <ul><li>กลับไปขั้น <b>${STAGE_NAME[d.before]}</b> ของ${CLINIC[d.clinic].name} ลำดับที่ <b>${placeOf(d)}</b> (ที่เดิม)</li>
+            <li>เสร็จเมื่อ ${clock(d.doneAt)} โดย ${esc(byName(d))}</li>
+            ${d.inRoom ? '' : '<li>ผู้ป่วยออกจากห้องแล้ว: การ์ดจะขึ้นว่าไม่อยู่ในห้อง</li>'}
+            <li class="muted">บันทึกใน audit log ทั้งการเสร็จและการเปิดกลับ</li></ul>
+        <div class="row"><button type="button" class="secondary" data-confirm-no>ไม่</button><button type="button" class="primary" data-confirm-yes="${d.id}">${ic('swap')}เปิดกลับ</button></div></section>`;
+    $('confirm').hidden = false;
+}
+
+// ---------------------------------------------------------------- wiring, delegated
+document.addEventListener('click', ev => {
+    const t = ev.target;
+    const b = t.closest('button');
+
+    if (!t.closest('.role')) {
+        $('role-pop') && ($('role-pop').hidden = true);
+    }
+    if (t.closest('#notice') || t.closest('#proto-bar') || t.closest('#proto-notes')) {
+        return;
+    }
+    if (b?.classList.contains('locked')) {
+        say(b.dataset.why, 'lock');
+
+        return;
+    }
+    if (b?.id === 'role-chip') {
+        $('role-pop').hidden = !$('role-pop').hidden;
+
+        return;
+    }
+    if (b?.dataset.role) {
+        roleId = b.dataset.role;
+        confirming = undefined;
+        closeAll();
+        render();
+        say(`ตอนนี้ทำงานในบทบาท "${role().name}"`);
+
+        return;
+    }
+    if (b?.id === 'stat-appt') {
+        expandedChip = undefined;
+        openAppointments();
+
+        return;
+    }
+    if (b?.id === 'stat-done') {
+        openDoneList();
+
+        return;
+    }
+    if (b?.id === 'today-toggle') {
+        const slot = $('today-slot');
+
+        slot.innerHTML = slot.innerHTML ? '' : drawToday();
+
+        return;
+    }
+    if (b?.id === 'today-open-list') {
+        openDoneList();
+
+        return;
+    }
+    if (t.closest('#appts-scrim') || b?.id === 'appts-close') {
+        $('appts').hidden = true;
+
+        return;
+    }
+    if (t.closest('[data-close-list]')) {
+        $('done-list').hidden = true;
+
+        return;
+    }
+    if (t.closest('[data-confirm-no]')) {
+        $('confirm').hidden = true;
+
+        return;
+    }
+    if (b?.dataset.confirmYes) {
+        $('confirm').hidden = true;
+        $('done-list').hidden = true;
+        reopen(b.dataset.confirmYes);
+
+        return;
+    }
+    if (b?.dataset.appt) {
+        const a = appointments.find(x => x.hn === b.dataset.appt);
+        const state = apptState(a);
+        const d = done.find(x => x.hn === a.hn && x.clinic === a.clinic);
+
+        if (state === 'serving') {
+            $('appts').hidden = true;
+            openSheet(encounters.find(e => e.hn === a.hn).id);
+        } else if (state === 'done' && d && sees(d.center, 'done')) {
+            if (variant === 'A') {
+                expandedChip = expandedChip === a.hn ? undefined : a.hn;
+                confirming = undefined;
+                openAppointments();
+            } else if (variant === 'B') {
+                $('appts').hidden = true;
+                doneLaneOpen = true;
+                openSheetId = d.id;
+                render();
+                document.querySelector(`.done-card[data-done="${d.id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            } else {
+                $('appts').hidden = true;
+                listQuery = a.hn;
+                openDoneList();
+            }
+        } else {
+            say(`HN ${a.hn}: ${state === 'done' ? 'encounter เสร็จแล้ว จึงไม่มีการ์ดให้ไป' : 'ผู้ป่วยยังไม่เข้าห้อง จึงไม่มีการ์ดให้ไป'}`, 'info');
+        }
+
+        return;
+    }
+    if (b?.dataset.reopen) {
+        if (variant === 'C') {
+            openConfirm(done.find(x => x.id === b.dataset.reopen));
+        } else {
+            confirming = b.dataset.reopen;
+            render();
+        }
+
+        return;
+    }
+    if (b?.dataset.reopenYes) {
+        $('appts').hidden = true;
+        reopen(b.dataset.reopenYes);
+
+        return;
+    }
+    if (b && 'reopenNo' in b.dataset) {
+        confirming = undefined;
+        render();
+
+        return;
+    }
+    if (b?.dataset.goto) {
+        $('appts').hidden = true;
+        $('done-list').hidden = true;
+        openSheet(b.dataset.goto);
+        render();
+
+        return;
+    }
+    if (b?.dataset.go) {
+        const e = encounters.find(x => x.id === b.dataset.go);
+        const to = nextOf(e);
+
+        if (to === 'done') {
+            markDone(e);
+        } else {
+            e.stage = to;
+            e.since = Date.now();
+            closeAll();
+            render();
+            say(`ส่ง HN ${e.hn} ไป ${STAGE_NAME[to]} แล้ว`);
+        }
+
+        return;
+    }
+    if (b?.dataset.doneNow) {
+        markDone(encounters.find(x => x.id === b.dataset.doneNow));
+
+        return;
+    }
+    if (b?.dataset.start) {
+        say('(prototype) เริ่ม encounter ไม่ได้วาดไว้ที่นี่', 'info');
+
+        return;
+    }
+    if (t.closest('[data-toggle-done]')) {
+        doneLaneOpen = !doneLaneOpen;
+        render();
+
+        return;
+    }
+    if (b?.classList.contains('sheet-close') || t.closest('#scrim')) {
+        confirming = undefined;
+        closeAll();
+        render();
+
+        return;
+    }
+    const card = t.closest('.done-card');
+
+    if (card) {
+        confirming = undefined;
+        openSheetId = card.dataset.done;
+        render();
+
+        return;
+    }
+    const tk = t.closest('.ticket');
+
+    if (tk && !b?.classList.contains('card-go')) {
+        openSheetId = tk.dataset.encounter;
+        render();
+    }
+});
+
+function drawToday() {
+    const seen = seesStage('done');
+    const list = doneSeen();
+
+    return `<section id="today" class="panel" aria-label="สถิติวันนี้"><div class="today-tiles">
+        <div class="today-tile"><span class="today-icon">${ic('check')}</span><strong>${seen ? list.length : '–'}</strong><span class="today-label">เสร็จวันนี้</span>
+            <span class="today-note">${!seen ? 'บทบาทนี้ไม่เห็นขั้นเสร็จสิ้น' : variant === 'C' ? '<button type="button" id="today-open-list" class="secondary" style="margin-top:.3rem">ดูรายการและเปิดกลับ</button>' : 'ในบทบาทนี้'}</span></div>
+    </div></section>`;
+}
+
+// ---------------------------------------------------------------- the switcher
+function cycle(step) {
+    const i = VARIANTS.findIndex(v => v[0] === variant);
+
+    variant = VARIANTS[(i + step + VARIANTS.length) % VARIANTS.length][0];
+    confirming = undefined;
+    expandedChip = undefined;
+    $('appts').hidden = true;
+    $('done-list').hidden = true;
+    $('confirm').hidden = true;
+    if (openSheetId?.startsWith('d') && variant !== 'B') {
+        closeAll();
+    }
+    render();
+}
+$('proto-prev').onclick = () => cycle(-1);
+$('proto-next').onclick = () => cycle(1);
+$('proto-reset').onclick = () => { seed(); confirming = undefined; closeAll(); render(); say('เริ่มวันใหม่ (ข้อมูลตัวอย่าง)', 'info'); };
+$('proto-notes-toggle').onclick = () => { $('proto-notes').hidden = !$('proto-notes').hidden; };
+document.addEventListener('keydown', ev => {
+    if (ev.target.closest('input, textarea, select, [contenteditable]')) {
+        return;
+    }
+    if (ev.key === 'ArrowLeft') {
+        cycle(-1);
+    } else if (ev.key === 'ArrowRight') {
+        cycle(1);
+    } else if (ev.key === 'Escape') {
+        confirming = undefined;
+        closeAll();
+        $('appts').hidden = true;
+        $('done-list').hidden = true;
+        $('confirm').hidden = true;
+        render();
+    }
+});
+
+seed();
+render();
+</script>
+</body>
+</html>
