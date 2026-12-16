@@ -1,0 +1,879 @@
+<!doctype html>
+<!--
+    PROTOTYPE, throwaway. Not part of the coordinator's screen and never served: screenRoutes.ts serves only the files
+    it names. Open this file straight in a browser (double-click it).
+
+    Question it answers (wayfinder ticket #64, "What a coordinator limited to some centers or stages sees on the
+    screen"): how does the coordinator's screen look to an account whose role sees only some centers or some stages,
+    and to one that may see but not act? Which parts of the screen (queues, the strip of patients in no queue,
+    appointment chips, teams, the header's and today's figures, the stage panel) are cut down, which disappear, and
+    how is a control the account may not use shown?
+
+    Three variants, switchable via `?variant=A|B|C`, the floating bar at the bottom, or the arrow keys. The role is
+    switched from the header's role chip, as the real screen will (ticket #61); "บัญชี" on the bar gives an account
+    with no role.
+      A  Trim. What lies beyond Viewing is not there at all. What may be seen but not acted on looks the same, minus
+         its controls: no arrow on a card, no buttons in the panel, an eye tag on a lane that is view only.
+      B  Locks. Every stage keeps its lane: a stage beyond Viewing is a hatched, empty lane marked "not in this role"
+         (no counts: the API does not send them). Controls the role may not use stay in place, greyed with a lock;
+         pressing one says which role and what it would need.
+      C  Zones. A strip under the header draws the role itself, centers by stages. The board splits in two: the lanes
+         the role acts on, with full cards, then a compact list of what it only sees, with no controls.
+
+    Settled before the prototype and shared by every variant (ticket #61): an account works in one coordinator role
+    at a time; a role is Viewing and Acting, each centers x stage ids, Acting within Viewing; an encounter is covered
+    when its center and current stage are both listed; a stage change needs Acting on the current stage only; an
+    outstanding appointment has no stage, so it follows the center alone; teams are those of stations whose center
+    and stage are viewed; the API sends nothing beyond Viewing; the header always shows the role, with a switch; no
+    role gives an empty screen. Declaring a bypass day needs Acting on every center.
+
+    Assumed here, to react to (listed on the bar under "ประเด็น"): a patient in no queue with an appointment follows
+    the appointment's center; one with no appointment is seen by any role that views `waiting`, and queued only into
+    clinics of a center where the role acts on `waiting`. Today's done figure needs `done` in Viewing. The rooms view
+    is not drawn: it follows the same rule as teams.
+    All data is fake and lives in memory; nothing is saved.
+
+    Verdict (2026-12-16, with the user): variant B, whole, and the assumptions above as they stand: a patient in no
+    queue follows the appointment's center, else any role viewing `waiting`; done figures need `done` in Viewing; a
+    card sent beyond Viewing leaves the board at once, with a notice. The resolution is on GitLab #64.
+-->
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>หน้าจอผู้ประสานงาน (prototype สิทธิ์ตามบทบาท)</title>
+    <link rel="stylesheet" href="screen.css">
+    <style>
+        body { padding-bottom: 90px; }
+        #board { display: grid; gap: 1rem; padding: 1rem 1.25rem; }
+        .muted { color: var(--muted); }
+        .small { font-size: .85rem; }
+
+        /* The role chip in the header (ticket #61: the header always shows the role, with a switch). */
+        .role { position: relative; }
+        .role-chip { align-items: center; background: var(--accent-soft); border: 1px solid transparent; border-radius: 999px; color: var(--accent); display: inline-flex; font-weight: 700; gap: .4rem; padding: .2rem .8rem; }
+        .role-chip .i { height: 1rem; width: 1rem; }
+        .role-pop { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); display: grid; gap: 2px; padding: .4rem; position: absolute; right: 0; top: calc(100% + 6px); width: 22rem; z-index: 40; }
+        .role-pop button { background: transparent; border: 0; border-radius: 8px; display: grid; justify-items: start; padding: .45rem .7rem; text-align: left; white-space: normal; }
+        .role-pop button:hover { background: var(--surface-2); }
+        .role-pop button[aria-current='true'] { background: var(--accent-soft); }
+        .role-pop .role-desc { color: var(--muted); font-size: .8rem; font-weight: 500; }
+        .role-pop .role-title { font-size: .8rem; font-weight: 700; padding: .2rem .7rem; color: var(--muted); }
+
+        /* View only and locks. */
+        .tag-eye { align-items: center; background: var(--surface); border-radius: 999px; color: var(--muted); display: inline-flex; font-size: .78rem; font-weight: 700; gap: .25rem; padding: 0 .5rem; white-space: nowrap; }
+        .tag-eye .i { height: .85rem; width: .85rem; }
+        button.locked { background: var(--surface-2) !important; border-color: var(--line) !important; color: var(--faint) !important; cursor: not-allowed; }
+        button.locked:hover { background: var(--surface-2) !important; }
+        .lock-line { align-items: center; color: var(--muted); display: flex; font-size: .85rem; gap: .35rem; }
+        .lock-line .i { height: .95rem; width: .95rem; }
+        .lane-tag { padding: 0 .7rem .35rem; }
+        .ticket[data-view-only='true'] { background: color-mix(in srgb, var(--surface) 70%, var(--lane)); }
+
+        /* B: a lane beyond Viewing. */
+        .queue.outside { align-self: stretch; background: repeating-linear-gradient(-45deg, transparent 0 8px, color-mix(in srgb, var(--line) 70%, transparent) 8px 10px); border: 1.5px dashed var(--line); min-height: 14rem; }
+        .queue.outside h3 { color: var(--faint); flex-direction: column; padding: .65rem 0; }
+        .queue.outside h3 .tile, .queue.outside .col-stats, .queue.outside .col-body, .queue.outside h3 .count { display: none; }
+        .queue.outside .stage-name { writing-mode: vertical-rl; }
+        .queue.outside .outside-mark { color: var(--faint); }
+        .team.outside summary { background: var(--surface-2); border-style: dashed; box-shadow: none; color: var(--faint); cursor: not-allowed; }
+        .segmented button.outside { color: var(--faint); cursor: not-allowed; text-decoration: line-through; }
+
+        /* C: the role strip and the split board. */
+        #scope { align-items: start; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; padding: .7rem 1rem; }
+        #scope h2 { font-size: 1rem; margin: 0 0 .3rem; }
+        .scope-grid { border-collapse: collapse; font-size: .85rem; }
+        .scope-grid th, .scope-grid td { border: 1px solid var(--line); padding: .15rem .45rem; text-align: center; white-space: nowrap; }
+        .scope-grid th { color: var(--muted); font-weight: 600; }
+        .scope-grid th:first-child { text-align: left; }
+        .scope-grid td[data-cell='act'] { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+        .scope-grid td[data-cell='view'] { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+        .scope-grid td[data-cell='none'] { background: var(--surface-2); color: var(--faint); }
+        .scope-key { color: var(--muted); display: grid; font-size: .85rem; gap: .25rem; }
+        .scope-key span { align-items: center; display: inline-flex; gap: .4rem; }
+        .scope-key i { border-radius: 4px; display: inline-block; height: .9rem; width: 1.4rem; }
+        .zone-title { align-items: center; display: flex; font-size: 1.05rem; gap: .5rem; margin: 0; }
+        .zone-title .count { background: var(--surface-3); }
+        .watch-list { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 0 1rem; padding: .4rem 1rem; }
+        .watch-stage { padding: .4rem 0; }
+        .watch-stage h3 { align-items: center; color: var(--muted); display: flex; font-size: .9rem; gap: .4rem; margin: 0 0 .2rem; }
+        .watch-row { align-items: center; border-radius: 8px; cursor: pointer; display: flex; gap: .6rem; padding: .2rem .4rem; }
+        .watch-row:hover { background: var(--surface-2); }
+        .watch-row b { font-variant-numeric: tabular-nums; }
+        .watch-row .wait { margin-left: auto; }
+        .watch-row[data-tier='long'] .wait { color: var(--tier-long); }
+        .watch-row[data-tier='warn'] .wait { color: var(--tier-warn); }
+        .watch-empty { color: var(--muted); padding: .6rem 0; }
+
+        /* The empty screen of an account with no role. */
+        .no-role { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); margin: 3rem auto; max-width: 34rem; padding: 2rem; text-align: center; }
+
+        /* Appointments popup, simplified. */
+        #appts-panel { max-width: 40rem; }
+        .ap-list { display: grid; gap: .4rem; }
+        .ap-row { align-items: center; display: flex; gap: .6rem; }
+
+        /* The floating switcher: not part of the design. */
+        #proto-bar { align-items: center; background: #111; border-radius: 999px; bottom: 16px; box-shadow: 0 8px 30px rgb(0 0 0 / 35%); color: #fff; display: flex; font-size: .9rem; gap: 10px; left: 50%; padding: 6px 10px; position: fixed; transform: translateX(-50%); z-index: 100; }
+        #proto-bar button, #proto-bar select { background: #333; border: 0; border-radius: 999px; color: #fff; font: inherit; min-height: 2rem; padding: 2px 12px; }
+        #proto-bar button:hover { background: #555; }
+        #proto-label { font-weight: 700; min-width: 13rem; text-align: center; }
+        #proto-notes { background: #fff; border: 1px solid #111; border-radius: 12px; bottom: 70px; box-shadow: 0 8px 30px rgb(0 0 0 / 25%); left: 50%; max-height: 60vh; max-width: 46rem; overflow: auto; padding: 1rem 1.4rem; position: fixed; transform: translateX(-50%); width: calc(100% - 2rem); z-index: 100; }
+        #proto-notes h2 { font-size: 1rem; margin: 0 0 .5rem; }
+        #proto-notes li { margin-bottom: .45rem; }
+    </style>
+</head>
+<body>
+    <svg class="sprite" aria-hidden="true" focusable="false">
+        <symbol id="i-logo" viewBox="0 0 24 24"><rect width="24" height="24" rx="7" fill="currentColor" stroke="none"/><path d="M12 6.5v11M6.5 12h11" stroke="#fff" stroke-width="2.6"/></symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+        <symbol id="i-hourglass" viewBox="0 0 24 24"><path d="M6 2.5h12M6 21.5h12M7 2.5c0 5 10 6 10 9.5S7 16.5 7 21.5M17 2.5c0 5-10 6-10 9.5s10 4.5 10 9.5"/></symbol>
+        <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="8" y="2.5" width="8" height="4" rx="1"/><path d="M16 4.5h2a2 2 0 0 1 2 2V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2h2M9 12h6M9 16h4"/></symbol>
+        <symbol id="i-stethoscope" viewBox="0 0 24 24"><path d="M5 3H4a1 1 0 0 0-1 1v5a5 5 0 0 0 10 0V4a1 1 0 0 0-1-1h-1M8 14v1a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/></symbol>
+        <symbol id="i-heart" viewBox="0 0 24 24"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/></symbol>
+        <symbol id="i-door" viewBox="0 0 24 24"><path d="M18 20V5a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v15M3 20h18M14.5 12v.01"/></symbol>
+        <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></symbol>
+        <symbol id="i-swap" viewBox="0 0 24 24"><path d="m8 3-4 4 4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+        <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4M12 17h.01"/></symbol>
+        <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
+        <symbol id="i-video" viewBox="0 0 24 24"><path d="m16 13 5.2 3.1a.5.5 0 0 0 .8-.4V8.3a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+        <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+        <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5"/><path d="m11 12 9.5-9.5M17 5l3 3M14.5 8.5l2 2"/></symbol>
+        <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16.5" rx="2"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></symbol>
+        <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18M8 17v-5M13 17V8M18 17v-8"/></symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+        <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+        <symbol id="i-badge" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 17c.6-1.8 2-2.7 3.5-2.7s2.9.9 3.5 2.7M15 10h3M15 14h3"/></symbol>
+        <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+        <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4l13 8-13 8Z"/></symbol>
+    </svg>
+
+    <header class="topbar" id="topbar"></header>
+    <main id="board"></main>
+    <div id="detail" hidden><div id="scrim"></div></div>
+    <div id="appts" hidden></div>
+    <div id="notice" role="status" hidden>
+        <svg class="i" aria-hidden="true" focusable="false"><use id="notice-icon" href="#i-info"/></svg>
+        <span id="notice-text"></span>
+        <button id="notice-close" type="button" class="ghost" aria-label="ปิดข้อความ"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-x"/></svg></button>
+    </div>
+
+    <div id="proto-bar">
+        <button type="button" id="proto-prev" aria-label="variant ก่อนหน้า">‹</button>
+        <span id="proto-label"></span>
+        <button type="button" id="proto-next" aria-label="variant ถัดไป">›</button>
+        <label>บัญชี <select id="proto-account">
+            <option value="many">ถือ 5 บทบาท</option>
+            <option value="none">ไม่มีบทบาท</option>
+        </select></label>
+        <button type="button" id="proto-notes-toggle">ประเด็น</button>
+    </div>
+    <div id="proto-notes" hidden>
+        <h2>ประเด็นที่ prototype นี้สมมติไว้ ให้ตัดสิน</h2>
+        <ol>
+            <li><b>ผู้ป่วยที่ยังไม่เข้าคิว</b> ยังไม่มีคลินิก จึงยังไม่มีศูนย์: ที่นี่สมมติว่า ถ้ามีนัด ตามศูนย์ของนัด; ถ้าไม่มีนัด บทบาทไหนที่เห็นขั้น <code>waiting</code> ก็เห็น; ปุ่ม "เข้าคิว" เลือกได้เฉพาะคลินิกในศูนย์ที่บทบาททำได้ที่ <code>waiting</code></li>
+            <li><b>ตัวเลขบนหัวจอและสถิติวันนี้</b> นับเฉพาะใน Viewing ทุก variant (API ไม่ส่งส่วนอื่นมา) — "เสร็จวันนี้" จึงต้องมี <code>done</code> ใน Viewing ถ้าไม่มี ช่องนั้นว่าง</li>
+            <li><b>ส่งต่อแล้วหายไป</b>: ส่งผู้ป่วยไปขั้นที่บทบาทไม่เห็น การ์ดก็หายไปจากกระดานทันที ที่นี่บอกด้วยข้อความ</li>
+            <li><b>ชื่อของสิ่งที่อยู่นอกบทบาท</b> (ชื่อขั้น ศูนย์ คลินิก สถานี): variant B และ C แสดงชื่อ (เป็น layout ไม่ใช่ข้อมูลผู้ป่วย) แต่ไม่แสดงตัวเลขใดๆ ส่วน A ไม่แสดงเลย</li>
+            <li><b>ประกาศ bypass สปสช.</b> ต้องทำได้ทุกศูนย์: บทบาทอื่นเห็นสถานะได้ แต่ปุ่มประกาศ ซ่อน (A, C) หรือ ล็อก (B)</li>
+            <li><b>มุมมองห้องและการย้าย</b> ไม่ได้วาด: สมมติว่าใช้กฎเดียวกับทีม (เห็นห้องของ encounter ที่เห็น และ lounge ของสถานีที่เห็น; ย้ายเจ้าหน้าที่ได้เมื่อทำได้ที่ศูนย์ของสถานีและอย่างน้อยหนึ่งขั้นของสถานี)</li>
+        </ol>
+    </div>
+
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- the layout (fake)
+const STAGES = [
+    [ 'waiting', 'รอคิว', 'clock' ], [ 'registration', 'ลงทะเบียน', 'clipboard' ],
+    [ 'intake', 'ให้ข้อมูลก่อนพบแพทย์', 'clipboard' ], [ 'examination', 'พบแพทย์', 'stethoscope' ],
+    [ 'aftercare', 'หลังพบแพทย์', 'heart' ], [ 'billing', 'ชำระเงิน', 'clipboard' ], [ 'pharmacy', 'รับยา', 'clipboard' ]
+];
+const STAGE_NAME = Object.fromEntries(STAGES.map(s => [ s[0], s[1] ]));
+STAGE_NAME.done = 'เสร็จสิ้น';
+const ALL_STAGES = [ ...STAGES.map(s => s[0]), 'done' ];
+const DEFAULT_PATH = [ 'waiting', 'registration', 'intake', 'examination', 'aftercare', 'billing', 'pharmacy', 'done' ];
+const SHORT_PATH = [ 'waiting', 'examination', 'done' ];
+
+const CENTERS = [
+    { id: 'hosp', name: 'ศูนย์ telemed รพ.', short: 'รพ.' },
+    { id: 'comm', name: 'ศูนย์ telemed ชุมชน', short: 'ชุมชน' }
+];
+const CENTER_NAME = Object.fromEntries(CENTERS.map(c => [ c.id, c.name ]));
+const CLINICS = [
+    { id: 'med', name: 'อายุรกรรม', center: 'hosp', path: DEFAULT_PATH },
+    { id: 'gyn', name: 'นรีเวช', center: 'hosp', path: SHORT_PATH },
+    { id: 'ncd', name: 'โรคเรื้อรัง', center: 'comm', path: DEFAULT_PATH }
+];
+const CLINIC = Object.fromEntries(CLINICS.map(c => [ c.id, c ]));
+const DOCTORS = { hosp: [ '205', '311', '118' ], comm: [ '402', '455' ] };
+
+const STATIONS = [
+    { id: 'nurse-hosp', center: 'hosp', stages: [ 'registration', 'intake', 'aftercare' ],
+        free: [ 'กมลา' ], busy: [ [ 'นภา', '1004412' ] ] },
+    { id: 'doctor-hosp', center: 'hosp', stages: [ 'examination' ], free: [], busy: [ [ 'นพ.วิชัย', '1007781' ] ] },
+    { id: 'finance-hosp', center: 'hosp', stages: [ 'billing' ], free: [ 'สุดา' ], busy: [] },
+    { id: 'pharmacy-hosp', center: 'hosp', stages: [ 'pharmacy' ], free: [], busy: [ [ 'ภก.อรุณ', '1009923' ] ] },
+    { id: 'nurse-comm', center: 'comm', stages: [ 'registration', 'intake', 'aftercare' ],
+        free: [ 'ปราณี', 'อัมพร' ], busy: [] },
+    { id: 'doctor-comm', center: 'comm', stages: [ 'examination' ], free: [ 'พญ.ศิริ' ], busy: [] },
+    { id: 'pharmacy-comm', center: 'comm', stages: [ 'pharmacy' ], free: [], busy: [ [ 'ภญ.มณี', '2003318' ] ] }
+];
+
+// ---------------------------------------------------------------- the day (fake, in memory)
+let encounters = [
+    [ 'e1', '1001203', 'med', 'waiting', 420 ], [ 'e2', '1001877', 'med', 'waiting', 1380 ],
+    [ 'e3', '1002291', 'med', 'registration', 180 ], [ 'e4', '1004412', 'med', 'intake', 690 ],
+    [ 'e5', '1007781', 'med', 'examination', 300, '205' ], [ 'e6', '1003305', 'med', 'examination', 1020 ],
+    [ 'e7', '1005520', 'med', 'aftercare', 240 ], [ 'e8', '1006614', 'med', 'billing', 760 ],
+    [ 'e9', '1009923', 'med', 'pharmacy', 200 ], [ 'e10', '1010045', 'gyn', 'waiting', 540 ],
+    [ 'e11', '1010388', 'gyn', 'examination', 120, '311' ], [ 'e12', '2001190', 'ncd', 'waiting', 960 ],
+    [ 'e13', '2001433', 'ncd', 'registration', 300 ], [ 'e14', '2002010', 'ncd', 'intake', 420 ],
+    [ 'e15', '2002876', 'ncd', 'examination', 650, '402' ], [ 'e16', '2003001', 'ncd', 'aftercare', 150 ],
+    [ 'e17', '2003318', 'ncd', 'pharmacy', 480 ], [ 'e18', '2003777', 'ncd', 'pharmacy', 1100 ]
+].map(([ id, hn, clinic, stage, waited, doctor ]) => ({ id, hn, clinic, center: CLINIC[clinic].center, stage, waited,
+    doctor, nhso: hn.endsWith('5') ? 'not_yet' : 'authenticated' }));
+
+let doneToday = [
+    [ '1000101', 'med', 2900 ], [ '1000188', 'med', 3600 ], [ '1000230', 'gyn', 1500 ],
+    [ '2000112', 'ncd', 4100 ], [ '2000145', 'ncd', 3300 ]
+].map(([ hn, clinic, seconds ]) => ({ hn, clinic, center: CLINIC[clinic].center, seconds }));
+
+let unqueued = [
+    { hn: '1011120', waited: 380, appointment: { clinic: 'gyn', time: '10:30' } },
+    { hn: '2004402', waited: 720, appointment: { clinic: 'ncd', time: '10:15' } },
+    { hn: '3000918', waited: 240 }
+];
+
+const appointments = [
+    { hn: '1011120', clinic: 'gyn', time: '10:30', state: 'in_room' },
+    { hn: '1011544', clinic: 'med', time: '11:00', state: 'absent' },
+    { hn: '1011702', clinic: 'med', time: '11:30', state: 'absent' },
+    { hn: '2004402', clinic: 'ncd', time: '10:15', state: 'in_room' },
+    { hn: '2004519', clinic: 'ncd', time: '13:00', state: 'absent' }
+];
+
+let bypass = false;
+
+// ---------------------------------------------------------------- the roles (ticket #61)
+const rect = (centers, stages) => ({ centers, stages });
+const ROLES = [
+    { id: 'all', name: 'ทุกศูนย์และทุกขั้น',
+        view: rect([ 'hosp', 'comm' ], ALL_STAGES), act: rect([ 'hosp', 'comm' ], ALL_STAGES) },
+    { id: 'nurse-hosp', name: 'พยาบาล ศูนย์ รพ.',
+        view: rect([ 'hosp' ], ALL_STAGES), act: rect([ 'hosp' ], [ 'waiting', 'registration', 'intake', 'aftercare' ]) },
+    { id: 'pharmacist', name: 'เภสัชกร ทั้งสองศูนย์',
+        view: rect([ 'hosp', 'comm' ], [ 'aftercare', 'billing', 'pharmacy', 'done' ]),
+        act: rect([ 'hosp', 'comm' ], [ 'pharmacy' ]) },
+    { id: 'coord-comm', name: 'ผู้ประสานงานศูนย์ชุมชน (เห็น รพ. ด้วย)',
+        view: rect([ 'hosp', 'comm' ], ALL_STAGES), act: rect([ 'comm' ], ALL_STAGES) },
+    { id: 'head-comm', name: 'หัวหน้าศูนย์ชุมชน (ดูอย่างเดียว)',
+        view: rect([ 'comm' ], ALL_STAGES), act: rect([], []) }
+];
+
+// ---------------------------------------------------------------- prototype state
+const VARIANTS = [ [ 'A', 'ซ่อน (Trim)' ], [ 'B', 'ล็อก (Locks)' ], [ 'C', 'แบ่งโซน (Zones)' ] ];
+const params = new URLSearchParams(location.search);
+let variant = VARIANTS.some(v => v[0] === params.get('variant')) ? params.get('variant') : 'A';
+let roleId = params.get('role') && ROLES.some(r => r.id === params.get('role')) ? params.get('role') : 'nurse-hosp';
+let account = 'many';
+let clinicPick = '';
+let todayOpen = false;
+let openEncounter;
+
+const role = () => account === 'none' ? undefined : ROLES.find(r => r.id === roleId);
+const sees = (center, stage) => Boolean(role()?.view.centers.includes(center) && role().view.stages.includes(stage));
+const acts = (center, stage) => Boolean(role()?.act.centers.includes(center) && role().act.stages.includes(stage));
+const seesStage = stage => Boolean(role()?.view.stages.includes(stage));
+const seesCenter = center => Boolean(role()?.view.centers.includes(center));
+
+/** What the API would send: the encounters in Viewing. */
+const visible = () => encounters.filter(e => sees(e.center, e.stage));
+
+/** A patient in no queue: follows the appointment's center; without one, any role that views waiting (assumed). */
+const seesUnqueued = u => u.appointment ? sees(CLINIC[u.appointment.clinic].center, 'waiting') : seesStage('waiting');
+const queueClinicsFor = u => CLINICS.filter(c => acts(c.center, 'waiting')
+    && (!u.appointment || c.center === CLINIC[u.appointment.clinic].center));
+
+const stationSeen = s => seesCenter(s.center) && s.stages.some(seesStage);
+const actsEveryCenter = () => CENTERS.every(c => role()?.act.centers.includes(c.id)) && Boolean(role()?.act.stages.length);
+
+// ---------------------------------------------------------------- helpers
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ic = (name, extra = '') => `<svg class="i ${extra}" aria-hidden="true" focusable="false"><use href="#i-${name}"/></svg>`;
+const tierOf = s => s >= 900 ? 'long' : s >= 600 ? 'warn' : 'ok';
+const mins = s => `${Math.max(1, Math.round(s / 60))} น.`;
+const initials = n => n.replace(/^(นพ\.|พญ\.|ภก\.|ภญ\.)/, '').slice(0, 2);
+const nextOf = e => { const p = CLINIC[e.clinic].path; return p[p.indexOf(e.stage) + 1] ?? 'done'; };
+
+function why(center, stage) {
+    return `บทบาท "${role().name}" ดูได้ แต่ทำไม่ได้ที่ขั้น ${STAGE_NAME[stage] ?? stage} ของ${CENTER_NAME[center]}`;
+}
+
+let noticeTimer;
+function say(text, tone = 'ok') {
+    $('notice').hidden = false;
+    $('notice').dataset.tone = tone;
+    $('notice-text').textContent = text;
+    $('notice-icon').setAttribute('href', tone === 'ok' ? '#i-check' : tone === 'lock' ? '#i-lock' : '#i-info');
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 4500);
+}
+$('notice-close').onclick = () => { $('notice').hidden = true; };
+
+/**
+ * A control: in A and C it is left out when the role may not use it; in B it stays, greyed, with a lock that says why.
+ * Returns '' when it is left out.
+ */
+function control(allowed, html, cls, attrs, reason) {
+    if (allowed) {
+        return `<button type="button" class="${cls}" ${attrs}>${html}</button>`;
+    }
+    if (variant !== 'B') {
+        return '';
+    }
+
+    return `<button type="button" class="${cls} locked" data-why="${esc(reason)}" aria-disabled="true" title="${esc(reason)}">${ic('lock')}${html.replace(/<svg[\s\S]*?<\/svg>/, '')}</button>`;
+}
+
+// ---------------------------------------------------------------- the header
+function drawHeader() {
+    const r = role();
+    const vis = visible();
+    const seenAppts = appointments.filter(a => seesCenter(CLINIC[a.clinic].center)
+        && !encounters.some(e => e.hn === a.hn));
+    const seenStations = STATIONS.filter(stationSeen);
+    const stats = r ? `
+        <div class="stats" role="group" aria-label="สรุป">
+            <div class="stat" data-tone="warn">${ic('clock')}<strong>${vis.filter(e => e.stage === 'waiting').length}</strong><span class="stat-label">รอคิว</span></div>
+            <button id="stat-appt" type="button" class="stat" data-tone="appt">${ic('calendar')}<strong>${seenAppts.length}</strong><span class="stat-label">นัดรอรับบริการ</span></button>
+            <div class="stat" data-tone="accent">${ic('stethoscope')}<strong>${vis.filter(e => e.stage !== 'waiting').length}</strong><span class="stat-label">ระหว่างบริการ</span></div>
+            <div class="stat" data-tone="ok">${ic('door')}<strong>${vis.length + seenStations.length}</strong><span class="stat-label">ห้องเปิด</span></div>
+            <div class="stat" data-tone="lounge">${ic('swap')}<strong>${seenStations.filter(s => s.busy.length).length}</strong><span class="stat-label">กำลังย้าย</span></div>
+        </div>` : '';
+    const mayBypass = r && actsEveryCenter();
+    const bypassButton = r ? control(mayBypass, bypass ? 'ยกเลิก bypass วันนี้' : 'ประกาศ bypass วันนี้', 'secondary',
+        'id="nhso-toggle"', `บทบาท "${r.name}" ประกาศ bypass ไม่ได้: ต้องทำได้ทุกศูนย์`) : '';
+    const nhso = r ? `
+        <div class="nhso">
+            <button id="nhso-chip" type="button" data-bypass="${bypass}" aria-expanded="false">${ic('key')}<span>${bypass ? 'สปสช. bypass วันนี้' : 'สปสช.'}</span></button>
+            <div id="nhso-pop" hidden>
+                <p>${bypass ? 'วันนี้ประกาศ bypass แล้ว' : 'ยืนยันตัวตน สปสช. ตามปกติ'}</p>
+                ${bypassButton || (variant === 'C' ? '<p class="small muted">ประกาศ bypass ได้เฉพาะบทบาทที่ทำได้ทุกศูนย์</p>' : '')}
+            </div>
+        </div>` : '';
+    const roleChip = account === 'none' ? '' : `
+        <div class="role">
+            <button id="role-chip" type="button" class="role-chip" aria-expanded="false">${ic('badge')}<span>${esc(r.name)}</span>${ic('chev')}</button>
+            <div id="role-pop" class="role-pop" hidden>
+                <div class="role-title">สลับบทบาท (ไม่ต้องเข้าระบบใหม่)</div>
+                ${ROLES.map(x => `<button type="button" data-role="${x.id}" aria-current="${x.id === roleId}"><b>${esc(x.name)}</b><span class="role-desc">${esc(describe(x))}</span></button>`).join('')}
+            </div>
+        </div>`;
+
+    $('topbar').innerHTML = `
+        <div class="brand">${ic('logo', 'brand-mark')}<div><h1>หน้าจอผู้ประสานงาน</h1><p class="tagline">คิว ห้อง และเจ้าหน้าที่ ในหน้าเดียว</p></div></div>
+        <div id="head">
+            ${r ? `<div id="views" class="segmented" role="group"><button type="button" aria-pressed="true">คิว</button><button type="button" aria-pressed="false" title="ไม่ได้วาดใน prototype นี้" disabled>ห้องและการย้าย</button></div>` : ''}
+            ${stats}${nhso}
+            <div id="who">
+                ${roleChip}
+                <span class="user"><span class="avatar" aria-hidden="true">สม</span><span id="who-name">สมศรี ใจดี</span></span>
+                <button id="sign-out" type="button" class="ghost" aria-label="ออกจากระบบ">${ic('logout')}</button>
+            </div>
+        </div>`;
+
+    $('role-chip')?.addEventListener('click', () => {
+        const pop = $('role-pop');
+
+        pop.hidden = !pop.hidden;
+        $('role-chip').setAttribute('aria-expanded', String(!pop.hidden));
+    });
+    $('role-pop')?.querySelectorAll('button[data-role]').forEach(b => b.addEventListener('click', () => {
+        roleId = b.dataset.role;
+        clinicPick = '';
+        closeSheet();
+        render();
+        say(`ตอนนี้ทำงานในบทบาท "${role().name}"`);
+    }));
+    $('nhso-chip')?.addEventListener('click', () => { $('nhso-pop').hidden = !$('nhso-pop').hidden; });
+    $('stat-appt')?.addEventListener('click', openAppointments);
+}
+
+function describe(r) {
+    const list = (centers, stages) => {
+        if (!centers.length || !stages.length) {
+            return 'ไม่มี';
+        }
+        const c = centers.length === CENTERS.length ? 'ทุกศูนย์' : centers.map(id => CENTERS.find(x => x.id === id).short).join(', ');
+        const s = stages.length === ALL_STAGES.length ? 'ทุกขั้น' : stages.map(id => STAGE_NAME[id]).join(', ');
+
+        return `${c} × ${s}`;
+    };
+
+    return `เห็น: ${list(r.view.centers, r.view.stages)} · ทำได้: ${list(r.act.centers, r.act.stages)}`;
+}
+
+// ---------------------------------------------------------------- the board
+function render() {
+    const params2 = new URLSearchParams(location.search);
+
+    params2.set('variant', variant);
+    params2.set('role', roleId);
+    history.replaceState(null, '', `?${params2}`);
+    $('proto-label').textContent = `${variant} · ${VARIANTS.find(v => v[0] === variant)[1]}`;
+    drawHeader();
+
+    const board = $('board');
+
+    if (!role()) {
+        board.innerHTML = `<div class="no-role">
+            <div class="signin-mark">${ic('lock')}</div>
+            <h2>ยังไม่ได้รับสิทธิ์</h2>
+            <p class="muted">บัญชีนี้เข้าระบบได้ แต่ยังไม่มีบทบาทผู้ประสานงาน ให้ผู้ดูแลระบบเพิ่มบทบาทให้ก่อน</p>
+        </div>`;
+
+        return;
+    }
+
+    board.innerHTML = `
+        ${variant === 'C' ? drawScope() : ''}
+        ${drawAttention()}
+        <section id="teams-section" aria-label="ทีมของแต่ละสถานี">${drawTeams()}</section>
+        <div id="board-bar">${drawClinicFilter()}
+            <button id="today-toggle" type="button" class="secondary" aria-expanded="${todayOpen}">${ic('chart')}<span>สถิติวันนี้</span></button>
+        </div>
+        ${todayOpen ? drawToday() : ''}
+        ${drawUnqueued()}
+        ${variant === 'C' ? drawZones() : `<section id="queues"><div id="queue-list">${drawLanes()}</div></section>`}`;
+    wireBoard();
+}
+
+function shownEncounters() {
+    return visible().filter(e => !clinicPick || e.clinic === clinicPick);
+}
+
+function drawAttention() {
+    const items = shownEncounters().filter(e => e.waited >= 900 || (e.stage === 'examination' && !e.doctor));
+    const actOn = items.filter(e => acts(e.center, e.stage));
+    const shown = variant === 'A' ? items : variant === 'B' ? items : actOn;
+
+    if (!shown.length) {
+        return `<section id="attention" data-calm="true"><div class="att-bar">${ic('check', 'att-calm')}<strong id="att-count">0</strong><span>ไม่มีเรื่องที่ต้องจัดการ${variant === 'C' && items.length ? ` (มี ${items.length} เรื่องในส่วนที่ดูอย่างเดียว)` : ''}</span></div></section>`;
+    }
+    const first = shown[0];
+    const what = first.stage === 'examination' && !first.doctor ? 'ยังไม่กำหนดแพทย์' : `รอนาน ${mins(first.waited)}`;
+
+    return `<section id="attention"><div class="att-bar"><strong id="att-count">${shown.length}</strong>
+        <span id="att-first">HN ${first.hn} ${what} (${STAGE_NAME[first.stage]}, ${CLINIC[first.clinic].name})</span>
+        ${variant === 'C' && items.length > actOn.length ? `<span class="small muted">อีก ${items.length - actOn.length} เรื่องอยู่ในส่วนที่ดูอย่างเดียว</span>` : ''}</div></section>`;
+}
+
+function drawTeams() {
+    const team = (s, cls = '') => `<details class="team ${cls}" data-station="${s.id}"><summary><b>${s.id}</b>
+        <span class="team-dots">${s.free.map(() => '<i class="team-dot" data-state="free"></i>').join('')}${s.busy.map(() => '<i class="team-dot" data-state="busy"></i>').join('')}</span>
+        <span class="team-free">ว่าง ${s.free.length}</span><span class="team-busy">ไม่ว่าง ${s.busy.length}</span></summary>
+        <div class="team-pop"><div class="team-stage">ขั้น: ${s.stages.map(id => STAGE_NAME[id]).join(', ')} · ${CENTER_NAME[s.center]}</div>
+        ${s.free.map(n => `<div class="team-member"><span class="avatar">${initials(n)}</span><span>${n}</span><span class="team-with">ว่าง</span></div>`).join('')}
+        ${s.busy.map(([ n, hn ]) => `<div class="team-member"><span class="avatar">${initials(n)}</span><span>${n}</span><span class="team-with">กับ ${sees(s.center, s.stages[0]) ? hn : 'ผู้ป่วย'}</span></div>`).join('')}
+        ${s.stages.some(st => acts(s.center, st)) ? '' : `<div class="lock-line">${ic('eye')}ดูอย่างเดียว: ย้ายเจ้าหน้าที่ของสถานีนี้ไม่ได้</div>`}
+        </div></details>`;
+    const seen = STATIONS.filter(stationSeen);
+    const label = `<span class="teams-label">${ic('users')}ทีม</span>`;
+
+    if (variant === 'A') {
+        return `${label}<div id="team-list">${seen.map(s => team(s)).join('')}</div>`;
+    }
+    if (variant === 'B') {
+        return `${label}<div id="team-list">${STATIONS.map(s => stationSeen(s) ? team(s)
+            : `<span class="team outside" title="นอกบทบาทนี้"><summary>${ic('lock')}<b>${s.id}</b></summary></span>`).join('')}</div>`;
+    }
+    const mine = seen.filter(s => s.stages.some(st => acts(s.center, st)));
+    const watch = seen.filter(s => !mine.includes(s));
+
+    return `${label}<div id="team-list">${mine.map(s => team(s)).join('')}</div>
+        ${watch.length ? `<span class="teams-label">${ic('eye')}ดูอย่างเดียว</span><div id="team-list-watch" style="display:flex;gap:.5rem;flex-wrap:wrap;opacity:.75">${watch.map(s => team(s)).join('')}</div>` : ''}`;
+}
+
+function drawClinicFilter() {
+    const vis = visible();
+    const seen = CLINICS.filter(c => seesCenter(c.center));
+    const others = CLINICS.filter(c => !seesCenter(c.center));
+    const chip = c => `<button type="button" data-clinic="${c.id}" aria-pressed="${clinicPick === c.id}">${variant === 'C' && CENTERS.length > 1 ? `${CENTERS.find(x => x.id === c.center).short} · ` : ''}${c.name} <span class="count">${vis.filter(e => e.clinic === c.id).length}</span></button>`;
+
+    if (seen.length < 2 && variant !== 'B') {
+        return '';
+    }
+
+    return `<span class="board-bar-label">คลินิก</span><div id="clinic-filter" class="segmented" role="group">
+        <button type="button" data-clinic="" aria-pressed="${!clinicPick}">ทั้งหมด <span class="count">${vis.length}</span></button>
+        ${seen.map(chip).join('')}
+        ${variant === 'B' ? others.map(c => `<button type="button" class="outside" disabled title="นอกบทบาทนี้">${ic('lock')}${c.name}</button>`).join('') : ''}
+    </div>`;
+}
+
+function drawToday() {
+    const doneSeen = seesStage('done');
+    const done = doneToday.filter(d => seesCenter(d.center) && (!clinicPick || d.clinic === clinicPick));
+    const avg = done.length ? Math.round(done.reduce((n, d) => n + d.seconds, 0) / done.length) : 0;
+    const vis = shownEncounters();
+    const longest = vis.reduce((m, e) => Math.max(m, e.waited), 0);
+    const tile = (id, iconName, value, label, note) => `<div class="today-tile"><span class="today-icon">${ic(iconName)}</span><strong>${value}</strong><span class="today-label">${label}</span><span class="today-note">${note}</span></div>`;
+
+    return `<section id="today" class="panel" aria-label="สถิติวันนี้">
+        <div class="today-tiles">
+            ${tile('done', 'check', doneSeen ? done.length : '–', 'เสร็จวันนี้', doneSeen ? `ในบทบาทนี้` : 'บทบาทนี้ไม่เห็นขั้นเสร็จสิ้น')}
+            ${tile('avg', 'hourglass', doneSeen && done.length ? mins(avg) : '–', 'เวลาเฉลี่ยทั้ง encounter', '')}
+            ${tile('longest', 'clock', vis.length ? mins(longest) : '–', 'รอนานสุดตอนนี้', '')}
+        </div>
+        <div class="chart"><h3>เวลารอเฉลี่ยต่อขั้น (นาที)</h3>
+            ${STAGES.filter(([ id ]) => seesStage(id)).map(([ id, name ]) => {
+                const es = vis.filter(e => e.stage === id);
+                const m = es.length ? Math.round(es.reduce((n, e) => n + e.waited, 0) / es.length / 60) : 0;
+
+                return `<div class="hbar" data-tier="${tierOf(m * 60)}"><span class="hbar-name">${name}</span><span class="hbar-track"><span class="hbar-fill" style="width:${Math.min(100, m * 4)}%"></span></span><span class="hbar-value">${es.length ? m : '–'}</span></div>`;
+            }).join('')}
+            ${variant === 'B' ? STAGES.filter(([ id ]) => !seesStage(id)).map(([ , name ]) => `<div class="hbar"><span class="hbar-name muted">${ic('lock')} ${name}</span><span class="hbar-track"></span><span class="hbar-value muted">นอกบทบาท</span></div>`).join('') : ''}
+        </div>
+        <div class="chart"><p class="chart-note">ตัวเลขทุกตัวในแผงนี้นับเฉพาะผู้ป่วยที่บทบาท "${esc(role().name)}" เห็น</p></div>
+    </section>`;
+}
+
+function drawUnqueued() {
+    const seen = unqueued.filter(seesUnqueued);
+
+    if (!seen.length) {
+        return '';
+    }
+    const card = u => {
+        const clinics = queueClinicsFor(u);
+        const appt = u.appointment ? `${ic('calendar')}นัด ${CLINIC[u.appointment.clinic].name} ${u.appointment.time}` : 'ไม่มีนัดวันนี้';
+        const center = u.appointment ? CLINIC[u.appointment.clinic].center : undefined;
+        const reason = center ? why(center, 'waiting') : `บทบาท "${role().name}" เข้าคิวให้ผู้ป่วยไม่ได้ในศูนย์ใดเลย`;
+        const go = control(clinics.length > 0, `เข้าคิว${ic('arrow')}`, 'uq-go primary', `data-hn="${u.hn}"`, reason);
+        const join = control(clinics.length > 0, ic('video'), 'uq-join secondary', `data-join="${u.hn}" aria-label="เข้าห้อง"`, reason);
+
+        return `<div class="uq-card" data-tier="${tierOf(u.waited)}"><b class="uq-hn">${u.hn}</b>
+            <span class="uq-wait">${ic('clock')}<span class="wait">${mins(u.waited)}</span></span>
+            <span class="badge uq-appointment">${appt}</span>${join}
+            <div class="uq-action">${go || (variant !== 'B' ? `<span class="tag-eye">${ic('eye')}ดูอย่างเดียว</span>` : '')}
+            <div class="uq-clinics" data-for="${u.hn}" hidden><p>เข้าคิวคลินิก</p>${clinics.map(c => `<button type="button" class="secondary" data-queue="${u.hn}" data-clinic="${c.id}">${c.name}</button>`).join('')}</div></div></div>`;
+    };
+
+    return `<section id="unqueued" aria-label="ผู้ป่วยที่ยังไม่เข้าคิว"><h2 class="uq-head">${ic('door')}<span>อยู่ในห้องแต่ยังไม่เข้าคิว</span><span class="count">${seen.length}</span></h2>
+        <div class="uq-list">${seen.map(card).join('')}</div></section>`;
+}
+
+function ticket(e, position) {
+    const can = acts(e.center, e.stage);
+    const to = nextOf(e);
+    const toName = to === 'done' ? 'เสร็จสิ้น' : `ส่งต่อไป ${STAGE_NAME[to]}`;
+    const go = control(can, ic(to === 'done' ? 'check' : 'arrow'), 'card-go primary', `data-go="${e.id}" title="${toName}" aria-label="${toName}"`, why(e.center, e.stage));
+    const join = control(can, ic('video'), 'card-join', `data-join="${e.hn}" title="เข้าห้องผู้ป่วย" aria-label="เข้าห้องผู้ป่วย"`, why(e.center, e.stage));
+    const tier = tierOf(e.waited);
+    const noDoc = e.stage === 'examination' && !e.doctor;
+
+    return `<div class="ticket" data-encounter="${e.id}" data-tier="${tier === 'ok' ? '' : tier}" data-trouble="${noDoc}" data-view-only="${!can && variant === 'A'}">
+        <div class="queue-entry"><div class="card-line"><span class="position">${position + 1}</span><button type="button" class="hn-link">${e.hn}</button>
+        <span class="card-end"><span class="wait">${ic('clock')}<span>${mins(e.waited)}</span></span>${join}${go}</span></div>
+        <div class="card-badges"><span class="badge clinic">${CLINIC[e.clinic].name}</span>${seesCenter('hosp') && seesCenter('comm') ? `<span class="badge clinic">${CENTERS.find(c => c.id === e.center).short}</span>` : ''}${e.nhso === 'not_yet' ? '<span class="badge not-in-room">ยังไม่ยืนยัน สปสช.</span>' : ''}</div></div></div>`;
+}
+
+function lane(id, name, iconName, list, { outside = false, tag = '' } = {}) {
+    if (outside) {
+        return `<div class="queue outside" data-stage="${id}" title="${name}: นอกบทบาทนี้"><h3><span class="outside-mark">${ic('lock')}</span><span class="stage-name">${name} · นอกบทบาท</span></h3></div>`;
+    }
+    const body = id === 'examination'
+        ? [ ...new Set(list.map(e => e.doctor ?? '')) ].sort((a, b) => (a === '') - (b === '')).map(d => {
+            const es = list.filter(e => (e.doctor ?? '') === d);
+
+            return `<div class="doctor-group" data-doctor="${d}"><h4><span>${d ? `แพทย์ ${d}` : 'ยังไม่กำหนดแพทย์'}</span><span class="count">${es.length}</span></h4><div class="group-body">${es.map(ticket).join('')}</div></div>`;
+        }).join('')
+        : list.map(ticket).join('');
+    const counts = { ok: 0, warn: 0, long: 0 };
+
+    list.forEach(e => counts[tierOf(e.waited)]++);
+
+    return `<div class="queue ${list.length ? '' : 'collapsed'}" data-stage="${id}" title="${list.length ? '' : `${name}: ไม่มีผู้ป่วย`}">
+        <h3><span class="tile">${ic(iconName)}</span><span class="stage-name">${name}</span><span class="count">${list.length}</span></h3>${tag ? `<div class="lane-tag">${tag}</div>` : ''}
+        <div class="col-stats"><div class="tier-bar">${[ 'ok', 'warn', 'long' ].map(t => `<span data-tier="${t}" style="flex-grow:${counts[t]}"></span>`).join('')}</div></div>
+        <div class="col-body">${body}</div></div>`;
+}
+
+function laneTag(id) {
+    const centers = role().view.centers;
+    const actCenters = centers.filter(c => acts(c, id));
+
+    if (actCenters.length === centers.length) {
+        return '';
+    }
+
+    return actCenters.length
+        ? `<span class="tag-eye" title="ทำได้เฉพาะ ${actCenters.map(c => CENTER_NAME[c]).join(', ')}">${ic('eye')}บางศูนย์</span>`
+        : `<span class="tag-eye" title="บทบาทนี้ดูขั้นนี้ได้อย่างเดียว">${ic('eye')}ดูอย่างเดียว</span>`;
+}
+
+function drawLanes() {
+    const shown = shownEncounters();
+    const cols = [];
+    const html = STAGES.map(([ id, name, iconName ]) => {
+        if (!seesStage(id)) {
+            if (variant === 'B') {
+                cols.push('2.8rem');
+
+                return lane(id, name, iconName, [], { outside: true });
+            }
+
+            return '';
+        }
+        const list = shown.filter(e => e.stage === id).sort((a, b) => b.waited - a.waited);
+
+        cols.push(list.length ? 'minmax(14rem, 24rem)' : '2.8rem');
+
+        return lane(id, name, iconName, list, { tag: list.length ? laneTag(id) : '' });
+    }).join('');
+
+    queueMicrotask(() => { $('queue-list') && ($('queue-list').style.gridTemplateColumns = cols.join(' ')); });
+
+    return html;
+}
+
+function drawScope() {
+    const r = role();
+    const cell = (c, s) => acts(c, s) ? '<td data-cell="act">ทำได้</td>' : sees(c, s) ? '<td data-cell="view">ดู</td>' : '<td data-cell="none">–</td>';
+
+    return `<section id="scope" aria-label="บทบาทที่ใช้อยู่">
+        <div><h2>${ic('badge')} ${esc(r.name)}</h2>
+        <table class="scope-grid"><tr><th></th>${ALL_STAGES.map(s => `<th>${STAGE_NAME[s]}</th>`).join('')}</tr>
+        ${CENTERS.map(c => `<tr><th>${c.name}</th>${ALL_STAGES.map(s => cell(c.id, s)).join('')}</tr>`).join('')}</table></div>
+        <div class="scope-key"><span><i style="background:var(--accent)"></i>เห็นและทำได้</span><span><i style="background:var(--accent-soft)"></i>เห็นอย่างเดียว</span><span><i style="background:var(--surface-2);border:1px solid var(--line)"></i>ไม่เห็น</span></div>
+    </section>`;
+}
+
+function drawZones() {
+    const shown = shownEncounters();
+    const mine = shown.filter(e => acts(e.center, e.stage));
+    const watch = shown.filter(e => !acts(e.center, e.stage));
+    const cols = [];
+    const lanes = STAGES.filter(([ id ]) => role().act.stages.includes(id) && role().act.centers.length).map(([ id, name, iconName ]) => {
+        const list = mine.filter(e => e.stage === id).sort((a, b) => b.waited - a.waited);
+
+        cols.push(list.length ? 'minmax(14rem, 24rem)' : '2.8rem');
+
+        return lane(id, name, iconName, list);
+    }).join('');
+
+    queueMicrotask(() => { $('queue-list') && ($('queue-list').style.gridTemplateColumns = cols.join(' ')); });
+
+    const watchStages = STAGES.filter(([ id ]) => watch.some(e => e.stage === id));
+
+    return `
+        <h2 class="zone-title">${ic('check')}งานของคุณ <span class="count">${mine.length}</span></h2>
+        ${lanes ? `<section id="queues"><div id="queue-list">${lanes}</div></section>` : '<p class="muted">บทบาทนี้ไม่ได้ทำงานที่ขั้นใดเลย: ดูอย่างเดียว</p>'}
+        <h2 class="zone-title">${ic('eye')}ดูอย่างเดียว <span class="count">${watch.length}</span></h2>
+        ${watch.length ? `<section class="watch-list">${watchStages.map(([ id, name ]) => `<div class="watch-stage"><h3>${name}</h3>
+            ${watch.filter(e => e.stage === id).sort((a, b) => b.waited - a.waited).map(e => `<div class="watch-row" data-encounter="${e.id}" data-tier="${tierOf(e.waited)}"><b>${e.hn}</b><span class="small muted">${CLINIC[e.clinic].name}${e.stage === 'examination' ? ` · ${e.doctor ? `แพทย์ ${e.doctor}` : 'ยังไม่กำหนดแพทย์'}` : ''}</span><span class="wait">${mins(e.waited)}</span></div>`).join('')}</div>`).join('')}</section>`
+            : '<p class="watch-empty">ไม่มีผู้ป่วยที่ดูอย่างเดียว</p>'}`;
+}
+
+// ---------------------------------------------------------------- the panel
+function closeSheet() {
+    openEncounter = undefined;
+    $('detail').hidden = true;
+    $('detail').querySelector('.sheet')?.remove();
+}
+
+function openSheet(id) {
+    const e = encounters.find(x => x.id === id);
+
+    if (!e || !sees(e.center, e.stage)) {
+        closeSheet();
+
+        return;
+    }
+    openEncounter = id;
+    const can = acts(e.center, e.stage);
+    const reason = why(e.center, e.stage);
+    const path = CLINIC[e.clinic].path.filter(s => s !== 'done');
+    const at = path.indexOf(e.stage);
+    const to = nextOf(e);
+    const readOnly = !can && variant !== 'B';
+    const steps = path.map((s, i) => {
+        const state = i < at ? 'past' : i === at ? 'current' : 'future';
+        const mark = i < at ? ic('check') : String(i + 1);
+        const tag = i === at ? 'อยู่ที่นี่' : (s === to && !readOnly ? 'จะส่งไป' : '');
+        const pick = can && i !== at ? 'button type="button"' : 'div';
+
+        return `<li class="step ${s === to && !readOnly ? 'target' : ''}" data-state="${state}"><${pick} class="step-pick"><span class="step-mark">${mark}</span><span class="step-name">${STAGE_NAME[s]}${seesStage(s) ? '' : ' <span class="small muted">(บทบาทนี้ไม่เห็น)</span>'}</span>${tag ? `<span class="sheet-tag">${tag}</span>` : ''}</${pick.split(' ')[0]}></li>`;
+    }).join('');
+    const doctors = e.stage === 'examination' || e.stage === 'intake' ? `<section class="sheet-section doctors"><h3>${ic('stethoscope')}<span>แพทย์</span></h3>
+        ${readOnly ? `<p>${e.doctor ? `แพทย์ ${e.doctor}` : 'ยังไม่กำหนดแพทย์'}</p>` : `<div class="doctor-chips">${DOCTORS[e.center].map(d => control(can, d, 'doctor-chip secondary', `data-doctor="${d}" aria-pressed="${e.doctor === d}"`, reason)).join('')}</div>`}</section>` : '';
+    const video = e.stage === 'waiting' ? `<section class="sheet-section videos"><h3>${ic('video')}<span>วิดีโอระหว่างรอ</span></h3>
+        ${readOnly ? '<p>กำลังเล่น: แนะนำบริการ telemed</p>' : `<div class="sheet-list video-list"><div class="sheet-item playing"><span class="sheet-item-name">แนะนำบริการ telemed</span>${control(can, 'หยุด', 'secondary', '', reason)}</div><div class="sheet-item"><span class="sheet-item-name">การดูแลเบาหวาน</span>${control(can, 'เปลี่ยนเป็นเรื่องนี้', 'video-choose secondary', '', reason)}</div></div>`}</section>` : '';
+    const quest = `<section class="sheet-section questionnaires"><h3>${ic('clipboard')}<span>แบบสอบถามสุขภาพ</span></h3>
+        ${readOnly ? '<p class="muted">ยังไม่ได้ส่ง</p>' : `<div class="sheet-list"><div class="sheet-item"><span class="sheet-item-name">คัดกรองอาการทั่วไป</span>${control(can, 'ส่ง', 'secondary', '', reason)}</div></div>`}</section>`;
+    const foot = readOnly ? '' : `<div class="sheet-foot">
+        ${control(can, `${ic('arrow')}${to === 'done' ? 'เสร็จสิ้น' : `ส่งไป ${STAGE_NAME[to]}`}`, 'stage-go primary', `data-go="${e.id}"`, reason)}
+        ${to === 'done' ? '' : control(can, `${ic('check')}เสร็จสิ้น`, 'stage-done secondary', `data-done="${e.id}"`, reason)}</div>`;
+    const alert = can ? '' : variant === 'B'
+        ? `<div class="sheet-alert" data-kind="not-in-room">${ic('lock')}<span>${esc(reason)} ปุ่มที่ล็อกไว้ต้องใช้บทบาทที่ทำได้ที่นี่</span></div>`
+        : `<div class="sheet-alert" data-kind="info" style="background:var(--surface-2)">${ic('eye')}<span>ดูอย่างเดียว: ${esc(reason)}</span></div>`;
+    const tier = tierOf(e.waited);
+
+    $('detail').querySelector('.sheet')?.remove();
+    $('detail').insertAdjacentHTML('beforeend', `<aside class="sheet" role="dialog" aria-modal="true">
+        <div class="sheet-head"><div class="sheet-top"><div class="sheet-title"><span class="sheet-eyebrow">ผู้ป่วย HN</span><button type="button" class="hn-link sheet-hn">${e.hn}</button></div>
+            ${control(can, `${ic('video')}เข้าห้อง`, 'sheet-join secondary', `data-join="${e.hn}"`, reason)}
+            <button type="button" class="sheet-close ghost" aria-label="ปิด">${ic('x')}</button></div>
+            <div class="sheet-alerts">${alert}</div>
+            <dl class="facts">
+                <div><dt>ศูนย์</dt><dd>${CENTER_NAME[e.center]}</dd></div><div><dt>คลินิก</dt><dd>${CLINIC[e.clinic].name}</dd></div>
+                <div><dt>ขั้นปัจจุบัน</dt><dd>${STAGE_NAME[e.stage]}</dd></div><div data-tone="${tier === 'ok' ? '' : 'late'}"><dt>รอมาแล้ว</dt><dd>${mins(e.waited)}</dd></div>
+                <div data-tone="${e.nhso}"><dt>สปสช.</dt><dd>${e.nhso === 'not_yet' ? 'ยังไม่ยืนยัน' : 'ยืนยันแล้ว'}</dd></div><div><dt>แพทย์</dt><dd>${e.doctor ?? '–'}</dd></div>
+            </dl></div>
+        <div class="sheet-body"><section class="sheet-section stages"><h3>${ic('swap')}<span>${readOnly ? 'ขั้นของผู้ป่วย' : 'เปลี่ยนขั้น'}</span></h3><ol class="steps">${steps}</ol></section>${doctors}${video}${quest}</div>
+        ${foot}</aside>`);
+    $('detail').hidden = false;
+    wireSheet(e);
+}
+
+// ---------------------------------------------------------------- actions (in memory)
+function sendOn(e, to) {
+    const from = e.stage;
+
+    if (to === 'done') {
+        encounters = encounters.filter(x => x !== e);
+        doneToday.push({ hn: e.hn, clinic: e.clinic, center: e.center, seconds: 3000 });
+        say(`HN ${e.hn} เสร็จสิ้นแล้ว${seesStage('done') ? '' : ' (บทบาทนี้ไม่เห็นขั้นเสร็จสิ้น จึงไม่นับในสถิติวันนี้)'}`);
+    } else {
+        e.stage = to;
+        e.waited = 0;
+        say(sees(e.center, to) ? `ส่ง HN ${e.hn} จาก ${STAGE_NAME[from]} ไป ${STAGE_NAME[to]} แล้ว`
+            : `ส่ง HN ${e.hn} ไป ${STAGE_NAME[to]} แล้ว: ขั้นนี้อยู่นอกบทบาท การ์ดจึงหายจากกระดาน`, sees(e.center, to) ? 'ok' : 'info');
+    }
+    closeSheet();
+    render();
+}
+
+function lockedSay(b) {
+    say(b.dataset.why, 'lock');
+}
+
+function wireBoard() {
+    const board = $('board');
+
+    board.querySelectorAll('button.locked').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); lockedSay(b); }));
+    board.querySelectorAll('.ticket, .watch-row').forEach(t => t.addEventListener('click', ev => {
+        if (!ev.target.closest('button') || ev.target.closest('.hn-link')) {
+            openSheet(t.dataset.encounter);
+        }
+    }));
+    board.querySelectorAll('button[data-go]').forEach(b => b.addEventListener('click', ev => {
+        ev.stopPropagation();
+        const e = encounters.find(x => x.id === b.dataset.go);
+
+        sendOn(e, nextOf(e));
+    }));
+    board.querySelectorAll('button[data-join]').forEach(b => b.addEventListener('click', ev => {
+        ev.stopPropagation();
+        say(`(prototype) เปิดห้องของ HN ${b.dataset.join} ในแท็บใหม่`, 'info');
+    }));
+    board.querySelectorAll('#clinic-filter button[data-clinic]').forEach(b => b.addEventListener('click', () => {
+        clinicPick = b.dataset.clinic;
+        render();
+    }));
+    $('today-toggle').addEventListener('click', () => { todayOpen = !todayOpen; render(); });
+    board.querySelectorAll('.uq-go:not(.locked)').forEach(b => b.addEventListener('click', () => {
+        const box = board.querySelector(`.uq-clinics[data-for="${b.dataset.hn}"]`);
+
+        box.hidden = !box.hidden;
+    }));
+    board.querySelectorAll('button[data-queue]').forEach(b => b.addEventListener('click', () => {
+        const u = unqueued.find(x => x.hn === b.dataset.queue);
+        const c = CLINIC[b.dataset.clinic];
+
+        unqueued = unqueued.filter(x => x !== u);
+        encounters.push({ id: `n${Date.now()}`, hn: u.hn, clinic: c.id, center: c.center, stage: 'waiting', waited: 0, nhso: 'not_yet' });
+        say(`HN ${u.hn} เข้าคิว ${c.name} แล้ว`);
+        render();
+    }));
+}
+
+function wireSheet(e) {
+    const sheet = $('detail').querySelector('.sheet');
+
+    sheet.querySelector('.sheet-close').onclick = closeSheet;
+    sheet.querySelectorAll('button.locked').forEach(b => b.addEventListener('click', () => lockedSay(b)));
+    sheet.querySelectorAll('button[data-go]:not(.locked)').forEach(b => b.addEventListener('click', () => sendOn(e, nextOf(e))));
+    sheet.querySelectorAll('button[data-done]:not(.locked)').forEach(b => b.addEventListener('click', () => sendOn(e, 'done')));
+    sheet.querySelectorAll('button[data-doctor]:not(.locked)').forEach(b => b.addEventListener('click', () => {
+        e.doctor = b.dataset.doctor;
+        say(`กำหนดแพทย์ ${e.doctor} ให้ HN ${e.hn} แล้ว`);
+        render();
+        openSheet(e.id);
+    }));
+    sheet.querySelectorAll('button[data-join]:not(.locked)').forEach(b => b.addEventListener('click', () => say(`(prototype) เปิดห้องของ HN ${e.hn} ในแท็บใหม่`, 'info')));
+}
+$('scrim').onclick = closeSheet;
+
+// ---------------------------------------------------------------- appointments popup
+function openAppointments() {
+    const seen = appointments.filter(a => seesCenter(CLINIC[a.clinic].center) && !encounters.some(e => e.hn === a.hn));
+    const others = CENTERS.filter(c => !seesCenter(c.id));
+
+    $('appts').innerHTML = `<div id="appts-scrim"></div><section id="appts-panel" class="panel" role="dialog">
+        <div class="ap-head"><h2>${ic('calendar')}<span>นัด telemed วันนี้</span><span class="count">${seen.length}</span></h2>
+        <p id="appts-note">${ic('info')}<span>นัดตามศูนย์ในบทบาทนี้ (นัดยังไม่มีขั้น จึงดูที่ศูนย์อย่างเดียว)</span></p>
+        <button id="appts-close" type="button" class="secondary">ปิด</button></div>
+        <div class="ap-list">${seen.map(a => `<div class="ap-row"><span class="ap-chip" data-state="${a.state}"><i class="ap-dot"></i><span class="ap-time">${a.time}</span><span class="ap-name">${a.hn}</span></span><span class="small muted">${CLINIC[a.clinic].name} · ${CENTERS.find(c => c.id === CLINIC[a.clinic].center).short}</span></div>`).join('') || '<p class="empty">ไม่มีนัดในศูนย์ของบทบาทนี้</p>'}</div>
+        ${variant === 'B' && others.length ? `<p class="lock-line">${ic('lock')}นัดของ ${others.map(c => c.name).join(', ')} อยู่นอกบทบาทนี้</p>` : ''}
+    </section>`;
+    $('appts').hidden = false;
+    $('appts-close').onclick = () => { $('appts').hidden = true; };
+    $('appts-scrim').onclick = () => { $('appts').hidden = true; };
+}
+
+// ---------------------------------------------------------------- the switcher
+function cycle(step) {
+    const i = VARIANTS.findIndex(v => v[0] === variant);
+
+    variant = VARIANTS[(i + step + VARIANTS.length) % VARIANTS.length][0];
+    const keep = openEncounter;
+
+    render();
+    if (keep) {
+        openSheet(keep);
+    }
+}
+$('proto-prev').onclick = () => cycle(-1);
+$('proto-next').onclick = () => cycle(1);
+$('proto-account').onchange = ev => { account = ev.target.value; closeSheet(); render(); };
+$('proto-notes-toggle').onclick = () => { $('proto-notes').hidden = !$('proto-notes').hidden; };
+document.addEventListener('keydown', ev => {
+    if (ev.target.closest('input, textarea, select, [contenteditable]')) {
+        return;
+    }
+    if (ev.key === 'ArrowLeft') {
+        cycle(-1);
+    } else if (ev.key === 'ArrowRight') {
+        cycle(1);
+    } else if (ev.key === 'Escape') {
+        closeSheet();
+        $('appts').hidden = true;
+    }
+});
+document.addEventListener('click', ev => {
+    if (!ev.target.closest('.role')) {
+        $('role-pop') && ($('role-pop').hidden = true);
+    }
+});
+
+render();
+</script>
+</body>
+</html>
