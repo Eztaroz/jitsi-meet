@@ -1,0 +1,924 @@
+<!doctype html>
+<!--
+    PROTOTYPE, throwaway. Not part of the coordinator's screen and never served: screenRoutes.ts serves only the files
+    it names. Open this file straight in a browser (double-click it).
+
+    Question it answers (wayfinder ticket #63, "What the admin page lets an administrator do"): how should the admin
+    page look and behave, where does it live relative to the coordinator's screen, how does an administrator find an
+    account, see and change its access, add or remove one, manage coordinator roles and who holds them, make or unmake
+    administrators, and how is someone told they are the last administrator?
+
+    Three variants, switchable via `?variant=A|B|C`, the floating bar at the bottom, or the arrow keys:
+      A  A page of its own (/admin), opened from a button in the screen's header. Tabs; accounts as a table with a
+         drawer; roles as a list with an editor of two side-by-side rectangles.
+      B  A view inside the coordinator's screen, next to "queue" and "rooms". One grid: accounts down, roles across,
+         a tick where an account holds a role; a role is edited in a dialog.
+      C  A place you choose instead of a role, on the role picker after sign-in. Organised around roles: each role is a
+         card with its access in words and its holders as chips; administrators and role-less accounts on the side.
+    "ดูทางเข้า" on the bar shows how each variant is reached.
+
+    Settled before the prototype and shared by every variant (tickets #61, #62, #68): access is carried by coordinator
+    roles, each a name with Viewing and Acting, each a list of centers times a list of stage ids, Acting within Viewing;
+    an account holds several roles; administrator is a flag on the account, not a role; every administrator does
+    everything; the page refuses a change that leaves no administrator; every change is audited with before and after;
+    the page also holds the layout (how it is edited is ticket #70, so here it is only a placeholder).
+    All data is fake and lives in memory; nothing is saved.
+
+    Verdict (2026-12-16, with the user): variant A, whole. A role still held by accounts may be deleted after a
+    confirmation that names its holders. The resolution is on GitLab #63.
+-->
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>จัดการระบบผู้ประสานงาน (prototype)</title>
+    <link rel="stylesheet" href="screen.css">
+    <style>
+        body { padding-bottom: 90px; }
+        button, select, input { font: inherit; }
+        button { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--text); cursor: pointer; font-weight: 600; min-height: 2.3rem; padding: 4px 14px; }
+        button:hover { border-color: var(--accent); }
+        button.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+        button.primary:hover { background: var(--accent-hover); }
+        button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+        button.ghost { background: transparent; border-color: transparent; }
+        button.ghost:hover { background: var(--surface-2); }
+        button.link { background: none; border: 0; color: var(--accent); min-height: 0; padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+        button:disabled { cursor: not-allowed; opacity: .45; }
+        input[type='text'], input[type='search'] { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--text); padding: 6px 10px; }
+        input[type='checkbox'] { accent-color: var(--accent); height: 1.1rem; width: 1.1rem; }
+        h2 { font-size: 1.15rem; margin: 0; }
+        h3 { font-size: 1rem; margin: 0; }
+        .muted { color: var(--muted); }
+        .small { font-size: .85rem; }
+        .row { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+        .grow { flex: 1; }
+        .chip { align-items: center; background: var(--surface-3); border-radius: 999px; display: inline-flex; font-size: .85rem; font-weight: 600; gap: 4px; padding: 1px 10px; white-space: nowrap; }
+        .chip.admin { background: var(--lounge-soft); color: var(--lounge); }
+        .chip.role { background: var(--accent-soft); color: var(--accent); }
+        .chip.warn { background: var(--warn-soft); color: var(--warn); }
+        .chip.ok { background: var(--ok-soft); color: var(--ok); }
+        .chip button { background: none; border: 0; color: inherit; min-height: 0; padding: 0 0 0 2px; }
+        .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+        .open-q { background: #fff8d6; border: 1px dashed #c9a400; border-radius: 8px; color: #5a4800; font-size: .85rem; padding: 6px 10px; }
+        .open-q::before { content: 'คำถามเปิด: '; font-weight: 700; }
+        .placeholder { border: 2px dashed var(--line-strong); border-radius: var(--radius); color: var(--muted); padding: 32px; text-align: center; }
+
+        /* The admin page's own header, for the variants where it is a page apart (A, C). */
+        .ad-top { align-items: center; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; gap: 14px; padding: 10px 22px; }
+        .ad-top .title { font-size: 1.15rem; font-weight: 700; }
+        .ad-top .me { margin-left: auto; }
+        main.ad { margin: 0 auto; max-width: 1280px; padding: 18px 22px; }
+
+        /* Mock of the coordinator's screen header, for B and for the entry views. */
+        .cs-top { align-items: center; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; gap: 14px; padding: 10px 22px; }
+        .cs-top .title { font-weight: 700; }
+        .seg { background: var(--surface-3); border-radius: 999px; display: inline-flex; padding: 3px; }
+        .seg button { background: transparent; border: 0; border-radius: 999px; min-height: 2rem; padding: 2px 16px; }
+        .seg button[aria-pressed='true'] { background: var(--surface); box-shadow: var(--shadow-sm); }
+        .rolebadge { background: var(--accent-soft); border-radius: 8px; color: var(--accent); font-size: .85rem; font-weight: 700; padding: 2px 10px; }
+
+        /* The toast that every variant uses for a refusal or a saved change. */
+        .toast { border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); font-weight: 600; left: 50%; max-width: 640px; padding: 12px 16px; position: fixed; top: 16px; transform: translateX(-50%); z-index: 90; }
+        .toast.refused { background: var(--danger); color: #fff; }
+        .toast.ok { background: var(--ok); color: #fff; }
+        .modal-back { background: rgb(13 23 34 / 40%); inset: 0; position: fixed; z-index: 80; display: grid; place-items: center; }
+        .modal { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-lg); display: grid; gap: 14px; max-height: 90vh; max-width: 92vw; overflow: auto; padding: 20px 22px; width: 560px; }
+        .modal.wide { width: 980px; }
+
+        /* Rectangle preview: centers down, stages across. */
+        .rect { border-collapse: collapse; font-size: .8rem; }
+        .rect th, .rect td { border: 1px solid var(--line); padding: 3px 6px; text-align: center; }
+        .rect th { background: var(--surface-2); font-weight: 600; }
+        .rect td.r-act { background: var(--ok); color: #fff; }
+        .rect td.r-view { background: var(--accent-soft); color: var(--accent); }
+        .legend { display: inline-block; height: .8rem; vertical-align: middle; width: .8rem; border-radius: 3px; }
+
+        /* ---------- A: page apart, tabs, table and drawer ---------- */
+        .vA .tabs { border-bottom: 1px solid var(--line); display: flex; gap: 4px; margin-bottom: 16px; }
+        .vA .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); padding: 6px 16px; }
+        .vA .tabs button[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text); }
+        .vA table.accts { background: var(--surface); border: 1px solid var(--line); border-collapse: collapse; border-radius: var(--radius); overflow: hidden; width: 100%; }
+        .vA table.accts th { background: var(--surface-2); color: var(--muted); font-size: .85rem; text-align: left; }
+        .vA table.accts th, .vA table.accts td { border-bottom: 1px solid var(--line); padding: 8px 12px; vertical-align: top; }
+        .vA table.accts tr.sel td { background: var(--accent-soft); }
+        .vA table.accts tbody tr { cursor: pointer; }
+        .vA table.accts tbody tr:hover td { background: var(--surface-2); }
+        .vA .drawer { background: var(--surface); border-left: 1px solid var(--line); bottom: 0; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 16px; overflow-y: auto; padding: 18px 20px 100px; position: fixed; right: 0; top: 0; width: 440px; z-index: 50; }
+        .vA .field { display: grid; gap: 6px; }
+        .vA .field > .lbl { color: var(--muted); font-size: .85rem; font-weight: 700; }
+        .vA .switchrow { align-items: center; border: 1px solid var(--line); border-radius: var(--radius-sm); display: flex; gap: 10px; padding: 8px 12px; }
+        .vA .lastnote { background: var(--warn-soft); border-radius: 8px; color: var(--warn); font-size: .85rem; padding: 6px 10px; }
+        .vA .hist { border-left: 2px solid var(--line); display: grid; gap: 8px; padding-left: 12px; }
+        .vA .roles-layout { display: grid; gap: 18px; grid-template-columns: 280px 1fr; }
+        .vA .rolelist { display: grid; gap: 6px; align-content: start; }
+        .vA .rolelist button { display: grid; justify-content: start; gap: 2px; justify-items: start; text-align: left; padding: 8px 12px; }
+        .vA .rolelist button[aria-current='true'] { border-color: var(--accent); box-shadow: var(--ring); }
+        .vA .two { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; }
+        .vA .side { border: 1px solid var(--line); border-radius: var(--radius-sm); display: grid; gap: 10px; padding: 12px; align-content: start; }
+        .vA .side.act { border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+        .vA .checks { display: grid; gap: 2px; }
+        .vA .checks label { align-items: center; display: flex; gap: 8px; }
+        .vA .checks label.locked { color: var(--faint); }
+
+        /* ---------- B: a view of the screen, one grid of accounts by roles ---------- */
+        .vB main.ad { max-width: none; }
+        .vB .grid-wrap { overflow-x: auto; }
+        .vB table.matrix { background: var(--surface); border-collapse: separate; border-spacing: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+        .vB table.matrix th, .vB table.matrix td { border-bottom: 1px solid var(--line); padding: 6px 10px; }
+        .vB table.matrix thead th { background: var(--surface-2); font-size: .85rem; vertical-align: bottom; }
+        .vB table.matrix th.rolecol { min-width: 130px; text-align: center; }
+        .vB table.matrix th.rolecol button { display: grid; font-size: .85rem; gap: 2px; justify-items: center; min-height: 0; padding: 4px 8px; width: 100%; }
+        .vB table.matrix td.cell { text-align: center; }
+        .vB table.matrix td.cell.on { background: var(--accent-soft); }
+        .vB table.matrix td.adm { text-align: center; background: color-mix(in srgb, var(--lounge-soft) 60%, transparent); }
+        .vB table.matrix tr.me td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
+        .vB .who { display: grid; gap: 0; min-width: 220px; }
+        .vB .lock { color: var(--lounge); font-size: .8rem; font-weight: 700; }
+        .vB .history { background: var(--surface); border-left: 1px solid var(--line); bottom: 0; box-shadow: var(--shadow-lg); overflow-y: auto; padding: 18px; position: fixed; right: 0; top: 0; width: 400px; z-index: 50; }
+        .vB table.rectedit { border-collapse: collapse; width: 100%; }
+        .vB table.rectedit th, .vB table.rectedit td { border-bottom: 1px solid var(--line); padding: 4px 8px; }
+        .vB table.rectedit td.c { text-align: center; width: 90px; }
+        .vB table.rectedit tr.group th { background: var(--surface-2); text-align: left; }
+
+        /* ---------- C: role-centred page reached from the role picker ---------- */
+        .vC .layout { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr) 360px; align-items: start; }
+        .vC .rolecards { display: grid; gap: 14px; }
+        .vC .rolecard { display: grid; gap: 10px; padding: 14px 16px; }
+        .vC .rolecard.hit { box-shadow: 0 0 0 3px var(--accent); }
+        .vC .sentence { font-size: .95rem; line-height: 1.9; }
+        .vC .sentence b { font-weight: 700; }
+        .vC .sentence > div { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; }
+        .vC .sentence .pick { display: inline-block; width: auto; }
+        .vC .pick { background: var(--surface-2); border: 1px dashed var(--line-strong); border-radius: 999px; font-size: .85rem; min-height: 0; padding: 0 10px; }
+        .vC .pick[aria-pressed='true'] { background: var(--accent); border-style: solid; border-color: transparent; color: #fff; }
+        .vC .pick.act[aria-pressed='true'] { background: var(--ok); }
+        .vC .holders { display: flex; flex-wrap: wrap; gap: 6px; }
+        .vC .sidecol { display: grid; gap: 14px; }
+        .vC .sidecol .card { display: grid; gap: 8px; padding: 14px 16px; }
+        .vC .person { align-items: center; display: flex; gap: 8px; }
+        .vC .feed { display: grid; gap: 8px; font-size: .85rem; max-height: 340px; overflow-y: auto; }
+        .vC .feed div { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+        .vC .lastbanner { background: var(--lounge-soft); border-radius: var(--radius-sm); color: var(--lounge); font-size: .88rem; padding: 8px 12px; }
+
+        /* Entry mocks */
+        .entry { margin: 0 auto; max-width: 1100px; padding: 18px 22px; display: grid; gap: 18px; }
+        .entry .note { background: #111; border-radius: 10px; color: #fff; font-size: .9rem; padding: 10px 14px; }
+        .fakeboard { border: 2px dashed var(--line-strong); border-radius: var(--radius); color: var(--faint); padding: 60px; text-align: center; }
+        .picker { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+        .picker button { display: grid; gap: 4px; justify-items: start; padding: 14px 16px; text-align: left; }
+        .picker button.adminpick { background: var(--lounge-soft); border-color: color-mix(in srgb, var(--lounge) 40%, transparent); }
+
+        /* Prototype switcher: not part of the design */
+        .pv-switch { align-items: center; background: #111; border-radius: 999px; bottom: 16px; box-shadow: 0 8px 30px rgb(0 0 0 / 40%); color: #fff; display: flex; font: 13px/1.3 system-ui, sans-serif; gap: 10px; left: 50%; transform: translateX(-50%); padding: 6px 8px; position: fixed; z-index: 100; white-space: nowrap; }
+        .pv-switch button { background: #2a2a2a; border: 0; border-radius: 999px; color: #fff; font: inherit; min-height: 0; padding: 5px 10px; }
+        .pv-switch button:hover { background: #444; }
+        .pv-switch button[aria-pressed='true'] { background: #f5c518; color: #111; }
+        .pv-switch .label { font-weight: 700; min-width: 230px; text-align: center; }
+        .pv-switch .state { color: #aaa; font-size: 12px; }
+        .pv-switch .sep { background: #444; height: 18px; width: 1px; }
+    </style>
+</head>
+<body>
+<div id="app"></div>
+<div id="switch" class="pv-switch"></div>
+<script>
+'use strict';
+
+// ---------- Fake layout (ids as the rooms file has them) ----------
+const CENTERS = [
+    { id: 'center-1', name: 'ศูนย์อายุรกรรม' },
+    { id: 'center-2', name: 'ศูนย์สูติ-นรีเวช' },
+    { id: 'center-3', name: 'ศูนย์กุมารเวช' }
+];
+// Stage ids across every pathway, `waiting` first and `done` last (ticket #61: roles name stages by id).
+const STAGES = [
+    { id: 'waiting', name: 'รอคิว' },
+    { id: 'registration', name: 'ลงทะเบียน' },
+    { id: 'intake', name: 'ให้ข้อมูลก่อนพบแพทย์' },
+    { id: 'examination', name: 'พบแพทย์' },
+    { id: 'aftercare', name: 'หลังพบแพทย์' },
+    { id: 'billing', name: 'ชำระเงิน' },
+    { id: 'pharmacy', name: 'รับยา' },
+    { id: 'done', name: 'เสร็จสิ้น' }
+];
+const ALL_C = CENTERS.map(c => c.id);
+const ALL_S = STAGES.map(s => s.id);
+const cName = id => CENTERS.find(c => c.id === id)?.name ?? id;
+const sName = id => STAGES.find(s => s.id === id)?.name ?? id;
+
+const rect = (centers, stages) => ({ centers: [ ...centers ], stages: [ ...stages ] });
+
+function seed() {
+    return {
+        me: '100231',
+        roles: [
+            { id: 'r1', name: 'All centers and stages', view: rect(ALL_C, ALL_S), act: rect(ALL_C, ALL_S),
+                note: 'สร้างโดย migration' },
+            { id: 'r2', name: 'ผู้ประสานงานอายุรกรรม', view: rect([ 'center-1' ], ALL_S),
+                act: rect([ 'center-1' ], [ 'waiting', 'registration', 'intake', 'examination', 'aftercare' ]) },
+            { id: 'r3', name: 'การเงิน ทุกศูนย์', view: rect(ALL_C, [ 'billing', 'pharmacy', 'done' ]),
+                act: rect(ALL_C, [ 'billing' ]) },
+            { id: 'r4', name: 'หัวหน้าพยาบาล (ดูอย่างเดียว)', view: rect(ALL_C, ALL_S), act: rect([], []) }
+        ],
+        accounts: [
+            { staffId: '100231', name: 'กมล ศรีสุข', admin: true, roles: [ 'r1' ], signedIn: 'วันนี้ 08:12',
+                changed: { by: 'บรรทัดคำสั่ง', at: '15 ธ.ค. 09:40' } },
+            { staffId: '100877', name: 'ธนา วงศ์ไทย (IT)', admin: true, roles: [], signedIn: '14 ธ.ค. 16:03',
+                changed: { by: 'กมล ศรีสุข', at: '15 ธ.ค. 09:52' } },
+            { staffId: '203114', name: 'วิไล แก้วมณี', admin: false, roles: [ 'r1', 'r2' ], signedIn: 'วันนี้ 07:58',
+                changed: { by: 'กมล ศรีสุข', at: '15 ธ.ค. 10:05' } },
+            { staffId: '203250', name: 'สุดา พรหมมา', admin: false, roles: [ 'r2' ], signedIn: 'วันนี้ 08:30',
+                changed: { by: 'กมล ศรีสุข', at: '15 ธ.ค. 10:06' } },
+            { staffId: '310442', name: 'อรุณ ทองคำ', admin: false, roles: [ 'r3' ], signedIn: 'เมื่อวาน 13:20',
+                changed: { by: 'ธนา วงศ์ไทย (IT)', at: '15 ธ.ค. 11:11' } },
+            { staffId: '310519', name: 'ปรีชา นาคสวัสดิ์', admin: false, roles: [ 'r1' ], signedIn: '2 ธ.ค. 09:00',
+                changed: { by: 'migration', at: '15 ธ.ค. 09:30' } },
+            { staffId: '402008', name: 'มาลี สุขใจ', admin: false, roles: [ 'r4' ], signedIn: 'วันนี้ 09:41',
+                changed: { by: 'กมล ศรีสุข', at: 'วันนี้ 08:02' } },
+            { staffId: '402115', name: '', admin: false, roles: [], signedIn: '',
+                changed: { by: 'กมล ศรีสุข', at: 'วันนี้ 09:15' } }
+        ],
+        audit: [
+            { at: 'วันนี้ 09:20', who: 'กมล ศรีสุข', what: 'วิไล แก้วมณี: บทบาท', before: 'All centers and stages', after: 'All centers and stages, ผู้ประสานงานอายุรกรรม' },
+            { at: 'วันนี้ 09:15', who: 'กมล ศรีสุข', what: 'เพิ่มบัญชี 402115', before: '—', after: 'ไม่มีบทบาท' },
+            { at: 'วันนี้ 08:02', who: 'กมล ศรีสุข', what: 'มาลี สุขใจ: บทบาท', before: 'All centers and stages', after: 'หัวหน้าพยาบาล (ดูอย่างเดียว)' },
+            { at: '15 ธ.ค. 11:11', who: 'ธนา วงศ์ไทย (IT)', what: 'อรุณ ทองคำ: บทบาท', before: 'All centers and stages', after: 'การเงิน ทุกศูนย์' },
+            { at: '15 ธ.ค. 09:52', who: 'กมล ศรีสุข', what: 'ธนา วงศ์ไทย (IT): ผู้ดูแลระบบ', before: 'ไม่ใช่', after: 'ใช่' },
+            { at: '15 ธ.ค. 09:40', who: 'บรรทัดคำสั่ง', what: 'กมล ศรีสุข: ผู้ดูแลระบบ', before: 'ไม่ใช่', after: 'ใช่' },
+            { at: '15 ธ.ค. 09:30', who: 'migration', what: 'สร้างบทบาท All centers and stages', before: '—', after: 'เห็น/ทำได้: ทุกศูนย์ · ทุกขั้น' }
+        ]
+    };
+}
+
+const S = {
+    ...seed(),
+    variant: 'A',
+    entry: false,
+    flash: null,
+    confirm: null,
+    draft: null,              // the role being edited: a deep copy, saved on "บันทึก"
+    A: { tab: 'accounts', sel: null, role: 'r2', q: '', adding: false },
+    B: { sub: 'access', history: false, q: '', adding: false },
+    C: { q: '', editing: null, adding: false }
+};
+
+// ---------- Small helpers ----------
+function h(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+
+    for (const [ k, v ] of Object.entries(attrs ?? {})) {
+        if (v === null || v === undefined || v === false) continue;
+        if (k === 'class') n.className = v;
+        else if (k.startsWith('on')) n[k] = v;
+        else if (k === 'checked' || k === 'disabled' || k === 'value' || k === 'indeterminate') n[k] = v;
+        else n.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of kids.flat(Infinity)) {
+        if (c === null || c === undefined || c === false) continue;
+        n.append(c.nodeType ? c : String(c));
+    }
+
+    return n;
+}
+const now = () => `วันนี้ ${new Date().toTimeString().slice(0, 5)}`;
+const acc = id => S.accounts.find(a => a.staffId === id);
+const role = id => S.roles.find(r => r.id === id);
+const me = () => acc(S.me);
+const label = a => a.name || `บัญชี ${a.staffId}`;
+const admins = () => S.accounts.filter(a => a.admin);
+const holders = r => S.accounts.filter(a => a.roles.includes(r.id));
+const isLastAdmin = a => a.admin && admins().length === 1;
+const list = (ids, all, name, every) => ids.length === 0 ? 'ไม่มี' : ids.length === all.length ? every : ids.map(name).join(', ');
+const rectText = r => r.centers.length === 0 || r.stages.length === 0 ? 'ไม่มี'
+    : `${list(r.centers, ALL_C, cName, 'ทุกศูนย์')} · ${list(r.stages, ALL_S, sName, 'ทุกขั้น')}`;
+const roleText = r => `เห็น: ${rectText(r.view)} / ทำได้: ${rectText(r.act)}`;
+const rolesText = ids => ids.length ? ids.map(id => role(id)?.name).join(', ') : 'ไม่มีบทบาท';
+const matches = (a, q) => !q || `${a.staffId} ${a.name}`.toLowerCase().includes(q.toLowerCase());
+
+function flash(kind, text) {
+    S.flash = { kind, text, t: Date.now() };
+    const t = S.flash.t;
+
+    setTimeout(() => { if (S.flash?.t === t) { S.flash = null; render(); } }, kind === 'refused' ? 6000 : 2500);
+}
+
+function log(what, before, after) {
+    S.audit.unshift({ at: now(), who: label(me()), what, before, after });
+}
+
+function touch(a) {
+    a.changed = { by: label(me()), at: now() };
+}
+
+// ---------- The rules every variant goes through: the same as the admin page's API ----------
+const LAST_ADMIN = a => (a.staffId === S.me
+    ? 'ทำไม่ได้: คุณเป็นผู้ดูแลระบบคนสุดท้าย ระบบต้องมีผู้ดูแลระบบอย่างน้อยหนึ่งคน ให้แต่งตั้งคนอื่นเป็นผู้ดูแลระบบก่อน'
+    : `ทำไม่ได้: ${label(a)} เป็นผู้ดูแลระบบคนสุดท้าย ระบบต้องมีผู้ดูแลระบบอย่างน้อยหนึ่งคน ให้แต่งตั้งคนอื่นก่อน`);
+
+function setAdmin(id, on) {
+    const a = acc(id);
+
+    if (a.admin === on) return;
+    if (!on && isLastAdmin(a)) { flash('refused', LAST_ADMIN(a)); render(); return; }
+    const go = () => {
+        log(`${label(a)}: ผู้ดูแลระบบ`, a.admin ? 'ใช่' : 'ไม่ใช่', on ? 'ใช่' : 'ไม่ใช่');
+        a.admin = on;
+        touch(a);
+        flash('ok', on ? `${label(a)} เป็นผู้ดูแลระบบแล้ว` : `${label(a)} ไม่เป็นผู้ดูแลระบบแล้ว`);
+        render();
+    };
+
+    if (!on && id === S.me) {
+        ask('เลิกเป็นผู้ดูแลระบบเอง?', 'เมื่อบันทึก คุณจะออกจากหน้าจัดการระบบทันทีและกลับเข้ามาเองไม่ได้ ต้องให้ผู้ดูแลระบบคนอื่นแต่งตั้งคืน',
+            'เลิกเป็นผู้ดูแลระบบ', go);
+    } else {
+        go();
+    }
+}
+
+function setRole(id, roleId, on) {
+    const a = acc(id);
+    const before = rolesText(a.roles);
+
+    a.roles = on ? [ ...new Set([ ...a.roles, roleId ]) ] : a.roles.filter(r => r !== roleId);
+    a.roles.sort();
+    log(`${label(a)}: บทบาท`, before, rolesText(a.roles));
+    touch(a);
+    flash('ok', `${on ? 'ให้' : 'เอา'}บทบาท "${role(roleId).name}" ${on ? 'แก่' : 'ออกจาก'} ${label(a)}`);
+    render();
+}
+
+function removeAccount(id) {
+    const a = acc(id);
+
+    if (isLastAdmin(a)) { flash('refused', LAST_ADMIN(a)); render(); return; }
+    ask(`ลบบัญชี ${label(a)}?`,
+        `${a.staffId} จะเข้าหน้าจอผู้ประสานงานไม่ได้อีก ถ้ากำลังเปิดหน้าจออยู่ จะถูกให้ออกในคำขอถัดไป (ADR 0022)`
+        + (id === S.me ? ' นี่คือบัญชีของคุณเอง' : ''),
+        'ลบบัญชี', () => {
+            log(`ลบบัญชี ${a.staffId}`, `${label(a)} · ${rolesText(a.roles)}${a.admin ? ' · ผู้ดูแลระบบ' : ''}`, '—');
+            S.accounts = S.accounts.filter(x => x !== a);
+            if (S.A.sel === id) S.A.sel = null;
+            flash('ok', `ลบบัญชี ${label(a)} แล้ว`);
+            render();
+        });
+}
+
+function addAccount(staffId, name, admin, roles) {
+    staffId = staffId.trim();
+    if (!/^\d{4,8}$/.test(staffId)) { flash('refused', 'รหัสเจ้าหน้าที่ต้องเป็นตัวเลข 4–8 หลัก'); render(); return false; }
+    if (acc(staffId)) { flash('refused', `มีบัญชี ${staffId} อยู่แล้ว`); render(); return false; }
+    S.accounts.push({ staffId, name: name.trim(), admin, roles: [ ...roles ], signedIn: '', changed: { by: label(me()), at: now() } });
+    log(`เพิ่มบัญชี ${staffId}`, '—', `${name.trim() || '(ไม่มีชื่อ)'} · ${rolesText(roles)}${admin ? ' · ผู้ดูแลระบบ' : ''}`);
+    flash('ok', `เพิ่มบัญชี ${staffId} แล้ว`);
+
+    return true;
+}
+
+// Role drafts: Acting always lies within Viewing (ticket #61).
+function startDraft(r) {
+    S.draft = r ? JSON.parse(JSON.stringify(r))
+        : { id: `r${Date.now()}`, name: '', view: rect([], []), act: rect([], []), isNew: true };
+}
+function toggle(side, axis, id) {
+    const d = S.draft;
+    const set = new Set(d[side][axis]);
+
+    set.has(id) ? set.delete(id) : set.add(id);
+    d[side][axis] = [ ...set ];
+    if (side === 'view' && !set.has(id)) d.act[axis] = d.act[axis].filter(x => x !== id);
+    if (side === 'act' && set.has(id) && !d.view[axis].includes(id)) d.view[axis] = [ ...d.view[axis], id ];
+    const order = axis === 'centers' ? ALL_C : ALL_S;
+
+    for (const s of [ 'view', 'act' ]) d[s][axis].sort((x, y) => order.indexOf(x) - order.indexOf(y));
+    render();
+}
+function saveDraft() {
+    const d = S.draft;
+
+    d.name = d.name.trim();
+    if (!d.name) { flash('refused', 'ตั้งชื่อบทบาทก่อน'); render(); return false; }
+    if (S.roles.some(r => r.id !== d.id && r.name === d.name)) { flash('refused', `มีบทบาทชื่อ "${d.name}" แล้ว`); render(); return false; }
+    const old = role(d.id);
+
+    if (old) {
+        log(`บทบาท ${old.name}`, `${old.name} — ${roleText(old)}`, `${d.name} — ${roleText(d)}`);
+        Object.assign(old, { name: d.name, view: d.view, act: d.act });
+        flash('ok', `บันทึกบทบาท "${d.name}" แล้ว มีผลกับ ${holders(old).length} บัญชีในคำขอถัดไป`);
+    } else {
+        delete d.isNew;
+        S.roles.push(d);
+        log(`สร้างบทบาท ${d.name}`, '—', roleText(d));
+        flash('ok', `สร้างบทบาท "${d.name}" แล้ว`);
+    }
+    S.draft = null;
+    render();
+
+    return true;
+}
+function deleteRole(id) {
+    const r = role(id);
+    const hs = holders(r);
+
+    ask(`ลบบทบาท "${r.name}"?`,
+        hs.length ? `${hs.length} บัญชีถือบทบาทนี้อยู่: ${hs.map(label).join(', ')} บัญชีเหล่านี้จะเสียบทบาทนี้ไป`
+            : 'ไม่มีบัญชีใดถือบทบาทนี้',
+        'ลบบทบาท', () => {
+            log(`ลบบทบาท ${r.name}`, `${roleText(r)} · ถือโดย ${hs.map(label).join(', ') || 'ไม่มี'}`, '—');
+            S.accounts.forEach(a => { a.roles = a.roles.filter(x => x !== id); });
+            S.roles = S.roles.filter(x => x !== r);
+            S.draft = null;
+            if (S.A.role === id) S.A.role = S.roles[0]?.id;
+            flash('ok', `ลบบทบาท "${r.name}" แล้ว`);
+            render();
+        }, hs.length ? 'ลบบทบาทที่มีคนถืออยู่ได้ไหม หรือต้องเอาออกจากทุกคนก่อน (เหมือนที่ #68 ห้ามลบศูนย์ที่บทบาทยังใช้) และคนที่กำลังทำงานในบทบาทนี้อยู่จะเห็นอะไร (#69)' : null);
+}
+
+function ask(title, text, yes, onYes, openQ) {
+    S.confirm = { title, text, yes, onYes, openQ };
+    render();
+}
+
+// ---------- Shared pieces ----------
+function rectPreview(r) {
+    return h('table', { class: 'rect' },
+        h('tr', {}, h('th', {}, ''), STAGES.map(s => h('th', { title: s.id }, s.name))),
+        CENTERS.map(c => h('tr', {}, h('th', { style: 'text-align:left' }, c.name), STAGES.map(s => {
+            const act = r.act.centers.includes(c.id) && r.act.stages.includes(s.id);
+            const view = r.view.centers.includes(c.id) && r.view.stages.includes(s.id);
+
+            return h('td', { class: act ? 'r-act' : view ? 'r-view' : '' }, act ? 'ทำ' : view ? 'เห็น' : '');
+        }))));
+}
+function legend() {
+    return h('div', { class: 'row small muted' },
+        h('span', { class: 'legend', style: 'background:var(--accent-soft)' }), 'เห็นได้อย่างเดียว',
+        h('span', { class: 'legend', style: 'background:var(--ok)' }), 'เห็นและทำได้',
+        h('span', { class: 'legend', style: 'border:1px solid var(--line)' }), 'ไม่เห็น');
+}
+function adminChip(a) {
+    return a.admin ? h('span', { class: 'chip admin' }, 'ผู้ดูแลระบบ') : null;
+}
+function lastSeen(a) {
+    return a.signedIn ? `เข้าล่าสุด ${a.signedIn}` : 'ยังไม่เคยเข้าระบบ';
+}
+
+function addForm(onDone, compact) {
+    const id = h('input', { type: 'text', placeholder: 'รหัสเจ้าหน้าที่', inputmode: 'numeric', size: 12 });
+    const nm = h('input', { type: 'text', placeholder: 'ชื่อ (ไม่บังคับ)', size: 18 });
+    const ad = h('input', { type: 'checkbox' });
+    const picks = S.roles.map(r => ({ r, box: h('input', { type: 'checkbox' }) }));
+
+    return h('form', { class: compact ? 'row' : '', style: compact ? '' : 'display:grid;gap:10px', onsubmit: ev => {
+        ev.preventDefault();
+        if (addForm.submit(id.value, nm.value, ad.checked, picks.filter(p => p.box.checked).map(p => p.r.id))) onDone(id.value.trim());
+    } },
+    h('div', { class: 'row' }, id, nm),
+    compact ? null : h('div', { class: 'row small' }, h('span', { class: 'muted' }, 'บทบาท:'),
+        picks.map(p => h('label', { class: 'row', style: 'gap:4px' }, p.box, p.r.name))),
+    h('label', { class: 'row small', style: 'gap:4px' }, ad, 'เป็นผู้ดูแลระบบ'),
+    h('div', { class: 'row' }, h('button', { class: 'primary', type: 'submit' }, 'เพิ่มบัญชี'),
+        h('button', { type: 'button', class: 'ghost', onclick: () => onDone(null) }, 'ยกเลิก')),
+    compact ? null : h('p', { class: 'small muted', style: 'margin:0' }, 'ชื่อจริงจะแสดงตามที่พิมพ์ไว้ AuthMedPSU บอกแค่ว่าเป็นใคร ไม่ได้เติมชื่อให้'));
+}
+addForm.submit = (id, nm, ad, roles) => addAccount(id, nm, ad, roles);
+
+// ---------- Variant A: a page apart, tabs, table and drawer ----------
+function viewA() {
+    const ui = S.A;
+    const top = h('header', { class: 'ad-top' },
+        h('span', { class: 'title' }, 'จัดการระบบผู้ประสานงาน'),
+        h('span', { class: 'muted small' }, '/admin · แท็บแยกจากหน้าจอผู้ประสานงาน'),
+        h('span', { class: 'me row' }, h('span', { class: 'chip admin' }, 'ผู้ดูแลระบบ'), label(me()),
+            h('button', { class: 'ghost small' }, 'ออกจากระบบ')));
+    const tabs = h('nav', { class: 'tabs', role: 'tablist' },
+        [ [ 'accounts', `บัญชี (${S.accounts.length})` ], [ 'roles', `บทบาท (${S.roles.length})` ],
+            [ 'layout', 'ผังบริการ' ], [ 'audit', 'ประวัติการเปลี่ยนแปลง' ] ].map(([ k, t ]) =>
+            h('button', { role: 'tab', 'aria-selected': String(ui.tab === k), onclick: () => { ui.tab = k; S.draft = null; render(); } }, t)));
+    let body;
+
+    if (ui.tab === 'accounts') body = accountsA();
+    else if (ui.tab === 'roles') body = rolesA();
+    else if (ui.tab === 'layout') body = h('div', { class: 'placeholder' }, h('h2', {}, 'ผังบริการ'),
+        h('p', {}, 'ศูนย์ คลินิก สถานี เส้นทาง แบบสอบถาม และวิดีโอรอ เป็นแท็บหนึ่งของหน้านี้'),
+        h('p', { class: 'small' }, 'การแก้ผังบริการเป็นคำถามของ ticket #70'));
+    else body = auditTable(S.audit);
+
+    return h('div', { class: 'vA' }, top, h('main', { class: 'ad' }, tabs, body), ui.sel ? drawerA(acc(ui.sel)) : null);
+}
+
+function accountsA() {
+    const ui = S.A;
+    const q = h('input', { type: 'search', placeholder: 'ค้นหารหัสหรือชื่อ', value: ui.q, size: 28,
+        oninput: ev => { ui.q = ev.target.value; renderKeepFocus(ev.target); } });
+    const rows = S.accounts.filter(a => matches(a, ui.q));
+
+    return h('div', { style: 'display:grid;gap:12px' },
+        h('div', { class: 'row' }, q, h('span', { class: 'grow' }),
+            h('button', { class: 'primary', onclick: () => { ui.adding = !ui.adding; render(); } }, '+ เพิ่มบัญชี')),
+        ui.adding ? h('div', { class: 'card', style: 'padding:14px 16px' },
+            addForm(id => { ui.adding = false; if (id) ui.sel = id; render(); })) : null,
+        h('table', { class: 'accts' },
+            h('thead', {}, h('tr', {}, [ 'รหัส', 'ชื่อ', 'บทบาท', 'ผู้ดูแลระบบ', 'เข้าระบบล่าสุด', 'แก้ไขล่าสุด' ].map(t => h('th', {}, t)))),
+            h('tbody', {}, rows.map(a => h('tr', { class: ui.sel === a.staffId ? 'sel' : '', onclick: () => { ui.sel = a.staffId; render(); } },
+                h('td', {}, a.staffId),
+                h('td', {}, a.name || h('span', { class: 'muted' }, '—'), a.staffId === S.me ? h('span', { class: 'small muted' }, ' (คุณ)') : null),
+                h('td', {}, a.roles.length ? h('div', { class: 'row', style: 'gap:4px' }, a.roles.map(r => h('span', { class: 'chip role' }, role(r).name)))
+                    : h('span', { class: 'chip warn' }, 'ไม่มีบทบาท')),
+                h('td', {}, a.admin ? h('span', { class: 'chip admin' }, 'ใช่') : ''),
+                h('td', { class: 'small' }, a.signedIn || h('span', { class: 'muted' }, 'ยังไม่เคย')),
+                h('td', { class: 'small muted' }, `${a.changed.at} · ${a.changed.by}`))))),
+        rows.length ? null : h('p', { class: 'muted' }, 'ไม่พบบัญชี'));
+}
+
+function drawerA(a) {
+    if (!a) return null;
+    const hist = S.audit.filter(e => e.what.includes(a.staffId) || (a.name && e.what.includes(a.name))).slice(0, 8);
+
+    return h('aside', { class: 'drawer', 'aria-label': 'บัญชี' },
+        h('div', { class: 'row' }, h('h2', { class: 'grow' }, label(a)),
+            h('button', { class: 'ghost', onclick: () => { S.A.sel = null; render(); } }, '✕')),
+        h('div', { class: 'small muted' }, `รหัส ${a.staffId} · ${lastSeen(a)} · แก้ไขล่าสุด ${a.changed.at} โดย ${a.changed.by}`),
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'บทบาทที่ถือ (เลือกได้หลายบทบาท ใช้ทีละบทบาท)'),
+            S.roles.map(r => h('label', { style: 'display:grid;grid-template-columns:auto 1fr;align-items:start;gap:8px' },
+                h('input', { type: 'checkbox', checked: a.roles.includes(r.id), onchange: ev => setRole(a.staffId, r.id, ev.target.checked) }),
+                h('span', {}, h('b', {}, r.name), h('br'), h('span', { class: 'small muted' }, roleText(r)))))),
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'ผู้ดูแลระบบ'),
+            h('label', { class: 'switchrow' },
+                h('input', { type: 'checkbox', checked: a.admin, onchange: ev => { ev.target.checked = a.admin; setAdmin(a.staffId, !a.admin); } }),
+                h('span', {}, 'จัดการบัญชี บทบาท และผังบริการได้ทั้งหมด')),
+            isLastAdmin(a) ? h('div', { class: 'lastnote' }, a.staffId === S.me ? 'คุณเป็นผู้ดูแลระบบคนสุดท้าย เอาออกไม่ได้จนกว่าจะแต่งตั้งคนอื่น'
+                : 'บัญชีนี้เป็นผู้ดูแลระบบคนสุดท้าย เอาออกไม่ได้จนกว่าจะแต่งตั้งคนอื่น') : null),
+        h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'ประวัติของบัญชีนี้'),
+            hist.length ? h('div', { class: 'hist' }, hist.map(e => h('div', { class: 'small' },
+                h('b', {}, e.at), ` · ${e.who}`, h('br'), `${e.what}: ${e.before} → ${e.after}`))) : h('span', { class: 'muted small' }, 'ไม่มี')),
+        h('div', { class: 'row' }, h('button', { class: 'danger', onclick: () => removeAccount(a.staffId) }, 'ลบบัญชี')));
+}
+
+function rolesA() {
+    const ui = S.A;
+
+    if (!S.draft || (!S.draft.isNew && S.draft.id !== ui.role)) startDraft(role(ui.role) ?? null);
+    const d = S.draft;
+    const original = role(d.id);
+    const dirty = JSON.stringify(original ? { n: original.name, v: original.view, a: original.act } : null)
+        !== JSON.stringify({ n: d.name, v: d.view, a: d.act });
+    const side = (key, title, hint) => h('div', { class: `side ${key}` },
+        h('h3', {}, title), h('span', { class: 'small muted' }, hint),
+        h('div', { class: 'small', style: 'font-weight:700' }, 'ศูนย์'),
+        h('div', { class: 'checks' }, CENTERS.map(c => checkA(key, 'centers', c))),
+        h('div', { class: 'small', style: 'font-weight:700' }, 'ขั้น (stage)'),
+        h('div', { class: 'checks' }, STAGES.map(s => checkA(key, 'stages', s))));
+
+    return h('div', { class: 'roles-layout' },
+        h('div', { class: 'rolelist' },
+            S.roles.map(r => h('button', { 'aria-current': String(!d.isNew && d.id === r.id), onclick: () => { ui.role = r.id; S.draft = null; render(); } },
+                h('b', {}, r.name), h('span', { class: 'small muted' }, `${holders(r).length} บัญชี`)))
+            , h('button', { class: 'ghost', onclick: () => { startDraft(null); render(); } }, '+ บทบาทใหม่')),
+        h('div', { class: 'card', style: 'padding:16px;display:grid;gap:14px' },
+            h('div', { class: 'row' }, h('input', { type: 'text', value: d.name, placeholder: 'ชื่อบทบาท', size: 30,
+                oninput: ev => { d.name = ev.target.value; } }),
+            h('span', { class: 'grow' }),
+            original ? h('span', { class: 'small muted' }, `ถือโดย: ${holders(original).map(label).join(', ') || 'ไม่มี'}`) : null),
+            h('div', { class: 'two' },
+                side('view', 'เห็น (Viewing)', 'encounter ในศูนย์และขั้นที่เลือก จะแสดงบนหน้าจอ'),
+                side('act', 'ทำได้ (Acting)', 'อยู่ภายในที่เห็นเสมอ: ติ๊กตรงนี้จะติ๊กฝั่งเห็นให้ด้วย')),
+            h('div', { style: 'display:grid;gap:6px' }, h('span', { class: 'small', style: 'font-weight:700' }, 'ผลรวม: ศูนย์ × ขั้น'), rectPreview(d), legend()),
+            h('div', { class: 'row' },
+                h('button', { class: 'primary', onclick: saveDraft, disabled: !dirty && !d.isNew }, d.isNew ? 'สร้างบทบาท' : 'บันทึก'),
+                original ? h('button', { class: 'danger', onclick: () => deleteRole(d.id) }, 'ลบบทบาท') : null,
+                dirty ? h('span', { class: 'small muted' }, 'ยังไม่ได้บันทึก') : null)));
+}
+function checkA(side, axis, item) {
+    const d = S.draft;
+    const on = d[side][axis].includes(item.id);
+
+    return h('label', {}, h('input', { type: 'checkbox', checked: on, onchange: () => toggle(side, axis, item.id) }),
+        item.name, axis === 'stages' ? h('span', { class: 'small muted' }, ` ${item.id}`) : null);
+}
+
+function auditTable(rows) {
+    return h('table', { class: 'rect', style: 'width:100%;font-size:.9rem;background:var(--surface)' },
+        h('tr', {}, [ 'เมื่อ', 'ใคร', 'อะไร', 'ก่อน', 'หลัง' ].map(t => h('th', { style: 'text-align:left' }, t))),
+        rows.map(e => h('tr', {}, [ e.at, e.who, e.what, e.before, e.after ].map(t => h('td', { style: 'text-align:left' }, t)))));
+}
+
+// ---------- Variant B: a view of the coordinator's screen, one grid of accounts by roles ----------
+function viewB() {
+    const ui = S.B;
+    const mine = me();
+    const top = h('header', { class: 'cs-top' },
+        h('span', { class: 'title' }, 'หน้าจอผู้ประสานงาน'),
+        h('div', { class: 'seg' },
+            mine.roles.length ? [ h('button', { 'aria-pressed': 'false', title: 'ใน prototype ไม่ได้ทำ' }, 'คิว'),
+                h('button', { 'aria-pressed': 'false', title: 'ใน prototype ไม่ได้ทำ' }, 'ห้องและการย้าย') ] : null,
+            h('button', { 'aria-pressed': 'true' }, 'จัดการระบบ')),
+        h('span', { class: 'grow' }),
+        mine.roles.length ? h('span', { class: 'rolebadge' }, `บทบาท: ${role(mine.roles[0]).name} ▾`) : h('span', { class: 'chip warn' }, 'ไม่มีบทบาท'),
+        h('span', {}, label(mine)));
+    const sub = h('div', { class: 'row', style: 'margin-bottom:14px' },
+        h('div', { class: 'seg' }, [ [ 'access', 'บัญชีและบทบาท' ], [ 'layout', 'ผังบริการ' ] ].map(([ k, t ]) =>
+            h('button', { 'aria-pressed': String(ui.sub === k), onclick: () => { ui.sub = k; render(); } }, t))),
+        h('span', { class: 'grow' }),
+        ui.sub === 'access' ? [ h('input', { type: 'search', placeholder: 'ค้นหารหัสหรือชื่อ', value: ui.q, size: 24,
+            oninput: ev => { ui.q = ev.target.value; renderKeepFocus(ev.target); } }),
+        h('button', { onclick: () => { startDraft(null); render(); } }, '+ บทบาทใหม่'),
+        h('button', { onclick: () => { ui.history = !ui.history; render(); } }, 'ประวัติ') ] : null);
+    const body = ui.sub === 'layout'
+        ? h('div', { class: 'placeholder' }, h('h2', {}, 'ผังบริการ'), h('p', {}, 'อยู่ในมุมมองจัดการระบบ ข้างบัญชีและบทบาท'),
+            h('p', { class: 'small' }, 'การแก้ผังบริการเป็นคำถามของ ticket #70'))
+        : matrixB();
+
+    return h('div', { class: 'vB' }, top, h('main', { class: 'ad' }, sub, body),
+        ui.history ? h('aside', { class: 'history' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'ประวัติการเปลี่ยนแปลง'),
+            h('button', { class: 'ghost', onclick: () => { ui.history = false; render(); } }, '✕')),
+        S.audit.map(e => h('div', { class: 'small', style: 'border-bottom:1px solid var(--line);padding:8px 0' },
+            h('b', {}, e.at), ` · ${e.who}`, h('br'), e.what, h('br'), h('span', { class: 'muted' }, `${e.before} → ${e.after}`)))) : null,
+        S.draft ? roleDialogB() : null);
+}
+
+function matrixB() {
+    const ui = S.B;
+    const rows = S.accounts.filter(a => matches(a, ui.q));
+    const nAdmins = admins().length;
+
+    return h('div', { style: 'display:grid;gap:10px' },
+        h('div', { class: 'grid-wrap' }, h('table', { class: 'matrix' },
+            h('thead', {}, h('tr', {},
+                h('th', { style: 'text-align:left' }, 'บัญชี'),
+                h('th', { class: 'rolecol' }, 'ผู้ดูแลระบบ', h('div', { class: 'small muted' }, `${nAdmins} คน`)),
+                S.roles.map(r => h('th', { class: 'rolecol' }, h('button', { class: 'ghost', title: `${roleText(r)} · คลิกเพื่อแก้`,
+                    onclick: () => { startDraft(r); render(); } }, h('span', {}, r.name), h('span', { class: 'small muted' }, `${holders(r).length} คน · แก้ ✎`)))),
+                h('th', {}, ''))),
+            h('tbody', {}, rows.map(a => h('tr', { class: a.staffId === S.me ? 'me' : '' },
+                h('td', {}, h('div', { class: 'who' }, h('span', {}, h('b', {}, label(a)), a.staffId === S.me ? ' (คุณ)' : ''),
+                    h('span', { class: 'small muted' }, `${a.staffId} · ${lastSeen(a)}`),
+                    h('span', { class: 'small muted' }, `แก้ ${a.changed.at} โดย ${a.changed.by}`))),
+                h('td', { class: 'adm' }, isLastAdmin(a)
+                    ? h('span', { class: 'lock', title: 'ผู้ดูแลระบบคนสุดท้าย: เอาออกไม่ได้จนกว่าจะแต่งตั้งคนอื่น' }, '🔒 คนสุดท้าย')
+                    : h('input', { type: 'checkbox', checked: a.admin, 'aria-label': `${label(a)} เป็นผู้ดูแลระบบ`,
+                        onchange: ev => { ev.target.checked = a.admin; setAdmin(a.staffId, !a.admin); } })),
+                S.roles.map(r => h('td', { class: `cell ${a.roles.includes(r.id) ? 'on' : ''}` },
+                    h('input', { type: 'checkbox', checked: a.roles.includes(r.id), 'aria-label': `${label(a)} ถือ ${r.name}`,
+                        onchange: ev => setRole(a.staffId, r.id, ev.target.checked) }))),
+                h('td', {}, h('button', { class: 'ghost small', title: 'ลบบัญชี', disabled: isLastAdmin(a), onclick: () => removeAccount(a.staffId) }, '🗑')))),
+            h('tr', {}, h('td', { colspan: S.roles.length + 3 }, ui.adding
+                ? addForm(() => { ui.adding = false; render(); }, true)
+                : h('button', { class: 'link', onclick: () => { ui.adding = true; render(); } }, '+ เพิ่มบัญชี')))))),
+        h('p', { class: 'small muted', style: 'margin:0' }, 'ติ๊กช่องเพื่อให้หรือเอาบทบาทออก มีผลทันที ไม่ต้องกดบันทึก (ทุกครั้งลงประวัติ)'),
+        h('div', { class: 'open-q' }, 'แอดมินที่ไม่มีบทบาท (เช่น IT) เห็นเฉพาะมุมมอง "จัดการระบบ" บนหน้าจอผู้ประสานงาน โอเคไหม'));
+}
+
+function roleDialogB() {
+    const d = S.draft;
+    const original = role(d.id);
+    const cell = (side, axis, id) => h('td', { class: 'c' },
+        h('input', { type: 'checkbox', checked: d[side][axis].includes(id), onchange: () => toggle(side, axis, id) }));
+    const group = (title, axis, items) => [
+        h('tr', { class: 'group' }, h('th', {}, title), h('th', { class: 'c' }, 'เห็น'), h('th', { class: 'c' }, 'ทำได้')),
+        items.map(it => h('tr', {}, h('td', {}, it.name, axis === 'stages' ? h('span', { class: 'small muted' }, ` ${it.id}`) : null),
+            cell('view', axis, it.id), cell('act', axis, it.id)))
+    ];
+
+    return h('div', { class: 'modal-back', onclick: ev => { if (ev.target === ev.currentTarget) { S.draft = null; render(); } } },
+        h('div', { class: 'modal wide', role: 'dialog' },
+            h('div', { class: 'row' }, h('h2', { class: 'grow' }, original ? `แก้บทบาท` : 'บทบาทใหม่'),
+                h('button', { class: 'ghost', onclick: () => { S.draft = null; render(); } }, '✕')),
+            h('input', { type: 'text', value: d.name, placeholder: 'ชื่อบทบาท', oninput: ev => { d.name = ev.target.value; } }),
+            h('div', { style: 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:18px;align-items:start' },
+                h('table', { class: 'rectedit' }, group('ศูนย์', 'centers', CENTERS), group('ขั้น (stage)', 'stages', STAGES)),
+                h('div', { style: 'display:grid;gap:8px' }, h('b', { class: 'small' }, 'ผลรวม'), rectPreview(d), legend(),
+                    h('p', { class: 'small muted', style: 'margin:0' }, 'ติ๊ก "ทำได้" จะติ๊ก "เห็น" ให้ เอา "เห็น" ออกจะเอา "ทำได้" ออกด้วย'),
+                    original ? h('p', { class: 'small', style: 'margin:0' }, `ถือโดย ${holders(original).length} คน: ${holders(original).map(label).join(', ') || '—'}`) : null)),
+            h('div', { class: 'row' }, h('button', { class: 'primary', onclick: saveDraft }, original ? 'บันทึก' : 'สร้างบทบาท'),
+                original ? h('button', { class: 'danger', onclick: () => deleteRole(d.id) }, 'ลบบทบาท') : null)));
+}
+
+// ---------- Variant C: role-centred page, chosen instead of a role ----------
+function viewC() {
+    const ui = S.C;
+    const mine = me();
+    const top = h('header', { class: 'ad-top' },
+        h('span', { class: 'title' }, 'จัดการระบบ'),
+        h('span', { class: 'muted small' }, 'เลือกแทนบทบาท ในหน้าเลือกบทบาทหลังเข้าระบบ'),
+        h('span', { class: 'me row' }, label(mine),
+            h('button', { class: 'small', onclick: () => { S.entry = true; render(); } }, mine.roles.length ? 'เปลี่ยนเป็นบทบาท…' : 'กลับหน้าเลือก'),
+            h('button', { class: 'ghost small' }, 'ออกจากระบบ')));
+    const q = h('input', { type: 'search', placeholder: 'หาคน: รหัสหรือชื่อ', value: ui.q, size: 28,
+        oninput: ev => { ui.q = ev.target.value; renderKeepFocus(ev.target); } });
+    const found = ui.q ? S.accounts.filter(a => matches(a, ui.q)) : [];
+
+    return h('div', { class: 'vC' }, top, h('main', { class: 'ad' },
+        h('div', { class: 'row', style: 'margin-bottom:14px' }, q,
+            ui.q ? h('span', { class: 'small muted' }, found.length
+                ? found.map(a => `${label(a)}: ${rolesText(a.roles)}${a.admin ? ' + ผู้ดูแลระบบ' : ''}`).join(' · ') : 'ไม่พบ') : null,
+            h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: () => { startDraft(null); ui.editing = S.draft.id; render(); } }, '+ บทบาทใหม่')),
+        h('div', { class: 'layout' },
+            h('div', { class: 'rolecards' },
+                S.draft?.isNew ? roleCardC(S.draft) : null,
+                S.roles.map(r => roleCardC(r)),
+                h('div', { class: 'placeholder' }, h('h3', {}, 'ผังบริการ'),
+                    h('p', { class: 'small' }, 'ส่วนท้ายของหน้าเดียวกัน (หรือปุ่มไปหน้าย่อย) การแก้ผังบริการเป็นคำถามของ ticket #70'))),
+            sideC())));
+}
+
+function roleCardC(r) {
+    const ui = S.C;
+    const editing = S.draft && S.draft.id === r.id;
+    const d = editing ? S.draft : r;
+    const hit = ui.q && holders(r).some(a => matches(a, ui.q));
+    const pills = (side, axis, items) => items.map(it => h('button', { class: `pick ${side}`, 'aria-pressed': String(d[side][axis].includes(it.id)),
+        onclick: () => toggle(side, axis, it.id) }, it.name));
+    const sentence = editing
+        ? h('div', { class: 'sentence' },
+            h('div', {}, h('b', {}, 'เห็น'), ' encounter ใน ', pills('view', 'centers', CENTERS)),
+            h('div', {}, ' ที่ขั้น ', pills('view', 'stages', STAGES)),
+            h('div', {}, h('b', {}, 'ทำได้'), ' กับ encounter ใน ', pills('act', 'centers', CENTERS)),
+            h('div', {}, ' ที่ขั้น ', pills('act', 'stages', STAGES)))
+        : h('div', { class: 'sentence' },
+            h('div', {}, h('b', {}, 'เห็น'), ` ${rectText(r.view)}`),
+            h('div', {}, h('b', {}, 'ทำได้'), ` ${rectText(r.act)}`));
+    const input = h('input', { type: 'text', placeholder: 'รหัสเจ้าหน้าที่', size: 12 });
+
+    return h('section', { class: `card rolecard ${hit ? 'hit' : ''}` },
+        h('div', { class: 'row' },
+            editing ? h('input', { type: 'text', value: d.name, placeholder: 'ชื่อบทบาท', size: 28, oninput: ev => { d.name = ev.target.value; } })
+                : h('h3', { class: 'grow' }, r.name),
+            r.note ? h('span', { class: 'small muted' }, r.note) : null,
+            h('span', { class: 'grow' }),
+            editing ? [ h('button', { class: 'primary', onclick: saveDraft }, d.isNew ? 'สร้าง' : 'บันทึก'),
+                h('button', { class: 'ghost', onclick: () => { S.draft = null; render(); } }, 'ยกเลิก'),
+                d.isNew ? null : h('button', { class: 'danger', onclick: () => deleteRole(r.id) }, 'ลบ') ]
+                : h('button', { onclick: () => { startDraft(r); render(); } }, 'แก้ ✎')),
+        sentence,
+        editing ? h('details', {}, h('summary', { class: 'small' }, 'ดูเป็นตาราง'), rectPreview(d), legend()) : null,
+        d.isNew ? null : h('div', { class: 'holders' },
+            h('span', { class: 'small muted' }, 'ถือโดย:'),
+            holders(r).map(a => h('span', { class: `chip role`, style: ui.q && matches(a, ui.q) ? 'outline:2px solid var(--accent)' : '' }, label(a),
+                h('button', { title: 'เอาบทบาทออก', onclick: () => setRole(a.staffId, r.id, false) }, '✕'))),
+            h('form', { class: 'row', style: 'gap:4px', onsubmit: ev => {
+                ev.preventDefault();
+                const a = acc(input.value.trim());
+
+                if (a) setRole(a.staffId, r.id, true);
+                else ask(`ยังไม่มีบัญชี ${input.value.trim()}`, 'สร้างบัญชีใหม่และให้บทบาทนี้เลยไหม', 'สร้างบัญชี', () => {
+                    if (addAccount(input.value, '', false, [ r.id ])) render();
+                });
+            } }, input, h('button', { type: 'submit', class: 'small' }, '+ เพิ่มคน'))));
+}
+
+function sideC() {
+    const ui = S.C;
+    const nobody = S.accounts.filter(a => a.roles.length === 0);
+
+    return h('div', { class: 'sidecol' },
+        h('section', { class: 'card' }, h('h3', {}, `ผู้ดูแลระบบ (${admins().length})`),
+            admins().length === 1 ? h('div', { class: 'lastbanner' }, `${label(admins()[0])} เป็นผู้ดูแลระบบคนเดียว ถ้าคนนี้ลาออกหรือลืมรหัส ต้องใช้บรรทัดคำสั่งบนเซิร์ฟเวอร์ แนะนำให้มีอย่างน้อยสองคน`) : null,
+            admins().map(a => h('div', { class: 'person' }, h('span', { class: 'grow' }, label(a), a.staffId === S.me ? ' (คุณ)' : ''),
+                isLastAdmin(a) ? h('span', { class: 'chip admin' }, '🔒 คนสุดท้าย')
+                    : h('button', { class: 'small ghost', onclick: () => setAdmin(a.staffId, false) }, 'เอาออก'))),
+            h('form', { class: 'row', style: 'gap:4px', onsubmit: ev => {
+                ev.preventDefault();
+                const id = ev.target.elements[0].value.trim();
+
+                if (acc(id)) setAdmin(id, true);
+                else { flash('refused', `ไม่มีบัญชี ${id} เพิ่มบัญชีก่อน`); render(); }
+            } }, h('input', { type: 'text', placeholder: 'รหัสเจ้าหน้าที่', size: 12 }), h('button', { type: 'submit', class: 'small' }, '+ แต่งตั้ง'))),
+        h('section', { class: 'card' }, h('h3', {}, `บัญชีที่ไม่มีบทบาท (${nobody.length})`),
+            h('span', { class: 'small muted' }, 'เข้าระบบได้ แต่หน้าจอว่าง'),
+            nobody.map(a => h('div', { class: 'person' }, h('span', { class: 'grow' }, label(a), h('br'), h('span', { class: 'small muted' }, lastSeen(a))),
+                adminChip(a), h('button', { class: 'small ghost danger', onclick: () => removeAccount(a.staffId) }, 'ลบ'))),
+            ui.adding ? addForm(() => { ui.adding = false; render(); })
+                : h('button', { class: 'small', onclick: () => { ui.adding = true; render(); } }, '+ เพิ่มบัญชี')),
+        h('section', { class: 'card' }, h('h3', {}, 'ความเคลื่อนไหวล่าสุด'),
+            h('div', { class: 'feed' }, S.audit.slice(0, 12).map(e => h('div', {}, h('b', {}, e.who), ` ${e.what}`, h('br'),
+                h('span', { class: 'muted' }, `${e.before} → ${e.after} · ${e.at}`))))),
+        h('div', { class: 'open-q' }, 'บัญชีที่ถือบทบาทอยู่แล้วจะลบที่ไหน: ค้นหาแล้วกดชื่อ? ตอนนี้ลบได้เฉพาะบัญชีที่ไม่มีบทบาท'));
+}
+
+// ---------- How each variant is reached ----------
+function entryView() {
+    const mine = me();
+    const back = () => { S.entry = false; render(); };
+
+    if (S.variant === 'A') {
+        return h('div', {}, h('header', { class: 'cs-top' }, h('span', { class: 'title' }, 'หน้าจอผู้ประสานงาน'),
+            h('div', { class: 'seg' }, h('button', { 'aria-pressed': 'true' }, 'คิว'), h('button', { 'aria-pressed': 'false' }, 'ห้องและการย้าย')),
+            h('span', { class: 'grow' }),
+            mine.roles.length ? h('span', { class: 'rolebadge' }, `บทบาท: ${role(mine.roles[0]).name} ▾`) : null,
+            h('span', {}, label(mine)),
+            mine.admin ? h('button', { class: 'small', onclick: back }, '⚙ จัดการระบบ ↗') : null),
+        h('div', { class: 'entry' },
+            h('div', { class: 'note' }, 'A: ปุ่ม "⚙ จัดการระบบ" มีเฉพาะผู้ดูแลระบบ เปิดหน้า /admin ในแท็บใหม่ เข้าด้วย session AuthMedPSU เดิม ไม่ขึ้นกับบทบาทที่ใช้อยู่ ผู้ดูแลระบบที่ไม่มีบทบาทเห็นหน้าจอว่างที่มีลิงก์ไปหน้าเดียวกัน'),
+            mine.roles.length ? h('div', { class: 'fakeboard' }, 'คิวตามบทบาทที่เลือก (ไม่ได้ทำใน prototype)')
+                : h('div', { class: 'fakeboard' }, h('p', {}, 'ยังไม่ได้รับสิทธิ์ดูผู้ป่วย'), h('button', { onclick: back }, 'ไปหน้าจัดการระบบ ↗'))));
+    }
+    if (S.variant === 'B') {
+        return h('div', {}, h('header', { class: 'cs-top' }, h('span', { class: 'title' }, 'หน้าจอผู้ประสานงาน'),
+            h('div', { class: 'seg' }, mine.roles.length ? [ h('button', { 'aria-pressed': 'true' }, 'คิว'), h('button', { 'aria-pressed': 'false' }, 'ห้องและการย้าย') ] : null,
+                mine.admin ? h('button', { 'aria-pressed': 'false', onclick: back }, 'จัดการระบบ') : null),
+            h('span', { class: 'grow' }), h('span', {}, label(mine))),
+        h('div', { class: 'entry' },
+            h('div', { class: 'note' }, 'B: "จัดการระบบ" เป็นมุมมองที่สามของหน้าจอผู้ประสานงาน เห็นเฉพาะผู้ดูแลระบบ อยู่หน้าเดียวกับคิว ไม่ต้องเปิดแท็บใหม่ ผู้ดูแลระบบที่ไม่มีบทบาทเห็นแต่มุมมองนี้'),
+            h('div', { class: 'fakeboard' }, 'คิวตามบทบาทที่เลือก (ไม่ได้ทำใน prototype)')));
+    }
+
+    return h('div', {}, h('header', { class: 'ad-top' }, h('span', { class: 'title' }, 'เลือกบทบาทที่จะใช้'), h('span', { class: 'me' }, label(mine))),
+        h('div', { class: 'entry' },
+            h('div', { class: 'note' }, 'C: หลังเข้าระบบด้วย AuthMedPSU หน้าเลือกบทบาท (ticket #61) มี "จัดการระบบ" เป็นทางเลือกหนึ่งข้างบทบาท ทำงานในบทบาทหรือจัดการระบบ อย่างใดอย่างหนึ่งในเวลาเดียว สลับได้จากหัวหน้า'),
+            h('div', { class: 'picker' },
+                mine.roles.map(id => h('button', {}, h('b', {}, role(id).name), h('span', { class: 'small muted' }, roleText(role(id))))),
+                mine.admin ? h('button', { class: 'adminpick', onclick: back }, h('b', {}, '⚙ จัดการระบบ'),
+                    h('span', { class: 'small muted' }, 'บัญชี บทบาท ผู้ดูแลระบบ และผังบริการ')) : null),
+            h('div', { class: 'open-q' }, 'ผู้ดูแลระบบที่มีบทบาทเดียว: ข้ามหน้าเลือกไปที่คิวตาม #61 หรือหยุดที่หน้านี้เสมอ เพราะมีสองทาง')));
+}
+
+// ---------- Render ----------
+const VARIANTS = {
+    A: { name: 'หน้าแยก /admin, ตาราง + drawer', view: viewA },
+    B: { name: 'มุมมองในหน้าจอ, ตารางบัญชี × บทบาท', view: viewB },
+    C: { name: 'ทางเลือกแทนบทบาท, การ์ดบทบาท', view: viewC }
+};
+const KEYS = Object.keys(VARIANTS);
+
+function render() {
+    const app = document.getElementById('app');
+
+    app.replaceChildren(...[
+        S.entry ? entryView() : VARIANTS[S.variant].view(),
+        S.flash ? h('div', { class: `toast ${S.flash.kind}`, role: 'alert' }, S.flash.text) : null,
+        S.confirm ? h('div', { class: 'modal-back' }, h('div', { class: 'modal', role: 'alertdialog' },
+            h('h2', {}, S.confirm.title), h('p', { style: 'margin:0' }, S.confirm.text),
+            S.confirm.openQ ? h('div', { class: 'open-q' }, S.confirm.openQ) : null,
+            h('div', { class: 'row' },
+                h('button', { class: 'danger', onclick: () => { const f = S.confirm.onYes; S.confirm = null; f(); render(); } }, S.confirm.yes),
+                h('button', { class: 'ghost', onclick: () => { S.confirm = null; render(); } }, 'ยกเลิก')))) : null
+    ].filter(Boolean));
+    drawSwitch();
+}
+
+function renderKeepFocus(input) {
+    const pos = input.selectionStart;
+    const ph = input.placeholder;
+
+    render();
+    const again = [ ...document.querySelectorAll('input') ].find(i => i.placeholder === ph);
+
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+}
+
+// ---------- Prototype switcher (not part of the design) ----------
+function setVariant(key) {
+    S.variant = key;
+    S.draft = null;
+    S.confirm = null;
+    const url = new URL(location.href);
+
+    url.searchParams.set('variant', key);
+    history.replaceState(null, '', url);
+    render();
+}
+function cycle(step) {
+    setVariant(KEYS[(KEYS.indexOf(S.variant) + step + KEYS.length) % KEYS.length]);
+}
+function drawSwitch() {
+    const t = (text, on, fn) => h('button', { 'aria-pressed': String(on), onclick: fn }, text);
+    const other = S.accounts.find(a => a.staffId === '100877');
+
+    document.getElementById('switch').replaceChildren(
+        h('button', { onclick: () => cycle(-1), title: 'variant ก่อนหน้า (←)' }, '◀'),
+        h('span', { class: 'label' }, `${S.variant} · ${VARIANTS[S.variant].name}`),
+        h('button', { onclick: () => cycle(1), title: 'variant ถัดไป (→)' }, '▶'),
+        h('span', { class: 'sep' }),
+        t('ดูทางเข้า', S.entry, () => { S.entry = !S.entry; render(); }),
+        t('ฉันเป็นผู้ดูแลคนเดียว', admins().length === 1 && me()?.admin, () => {
+            if (admins().length === 1 && me()?.admin) {
+                if (other) other.admin = true;
+            } else {
+                S.accounts.forEach(a => { a.admin = a.staffId === S.me; });
+            }
+            render();
+        }),
+        t('ฉันไม่มีบทบาท', me()?.roles.length === 0, () => { me().roles = me().roles.length ? [] : [ 'r1' ]; render(); }),
+        t('รีเซ็ต', false, () => { Object.assign(S, seed(), { draft: null, confirm: null, flash: null }); render(); }),
+        h('span', { class: 'sep' }),
+        h('span', { class: 'state' }, `บัญชี ${S.accounts.length} · ผู้ดูแล ${admins().length} · บทบาท ${S.roles.length} · ประวัติ ${S.audit.length}`
+            + (S.draft ? ` · กำลังแก้ "${S.draft.name || 'ใหม่'}"` : '')));
+}
+
+document.addEventListener('keydown', ev => {
+    if (ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (ev.key === 'ArrowLeft') cycle(-1);
+    if (ev.key === 'ArrowRight') cycle(1);
+    if (ev.key === 'Escape') { S.confirm = null; S.A.sel = null; S.B.history = false; render(); }
+});
+
+const fromUrl = new URLSearchParams(location.search).get('variant');
+
+S.variant = KEYS.includes(fromUrl) ? fromUrl : 'A';
+render();
+</script>
+</body>
+</html>
