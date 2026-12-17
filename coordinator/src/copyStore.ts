@@ -16,12 +16,14 @@ const LAST_DAY = '9999-12-31';
 
 /** How many of each were copied. */
 export interface ICopyCounts {
+    accounts: number;
     audit: number;
     bypassDays: number;
     consultations: number;
     encounters: number;
     layoutParts: number;
     moves: number;
+    roles: number;
     surveys: number;
 }
 
@@ -39,9 +41,9 @@ export function copyStore(source: IStore, target: IStore): ICopyCounts {
 
     if (held.encounters.length || held.moves.length || target.audit(1).length || target.allConsultations().length
             || target.surveys(new Date(0), FAR_FUTURE).length || target.bypassDays(FIRST_DAY, LAST_DAY).length
-            || holdsLayout(target.layout())) {
+            || holdsLayout(target.layout()) || target.coordinatorAccounts().length || target.coordinatorRoles().length) {
         throw new Error('the target database already holds encounters, moves, audit entries, surveys, consultations, '
-            + 'NHSO bypass days or a layout');
+            + 'NHSO bypass days, a layout, coordinator accounts or roles');
     }
 
     const state = source.load();
@@ -50,6 +52,8 @@ export function copyStore(source: IStore, target: IStore): ICopyCounts {
     const surveys = source.surveys(new Date(0), FAR_FUTURE);
     const bypassDays = source.bypassDays(FIRST_DAY, LAST_DAY);
     const layout = source.layout();
+    const accounts = source.coordinatorAccounts();
+    const roles = source.coordinatorRoles();
 
     // The newest first is what the store gives; the audit log is written oldest first, to keep its order.
     const audit = source.audit(Number.MAX_SAFE_INTEGER).reverse();
@@ -74,14 +78,36 @@ export function copyStore(source: IStore, target: IStore): ICopyCounts {
     if (holdsLayout(layout)) {
         target.saveLayout(layout);
     }
+    for (const account of accounts) {
+        target.addCoordinatorAccount({ addedAt: account.addedAt, name: account.name, staffId: account.staffId });
+        if (account.administrator) {
+            target.setCoordinatorAdministrator(account.staffId, true);
+        }
+        if (account.signedInAt) {
+            target.noteCoordinatorSignIn(account.staffId, undefined, account.signedInAt);
+        }
+    }
+    for (const role of roles) {
+        target.addCoordinatorRole(role);
+        for (const staffId of source.roleHolders(role.id)) {
+            target.grantRole(staffId, role.id);
+        }
+    }
+
+    // Marked as done, so that the service does not give every account the role of all centers over what was copied.
+    if (source.accessMigrated()) {
+        target.migrateAccess(undefined, new Date());
+    }
 
     return {
+        accounts: accounts.length,
         audit: audit.length,
         bypassDays: bypassDays.length,
         consultations: consultations.length,
         encounters: state.encounters.length,
         layoutParts: layout.parts.length,
         moves: state.moves.length,
+        roles: roles.length,
         surveys: surveys.length
     };
 }
