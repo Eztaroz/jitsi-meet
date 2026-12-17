@@ -9,10 +9,13 @@ import { after, before, describe, it } from 'node:test';
 
 import { createApi } from '../src/api.ts';
 import { CoordinatorService } from '../src/coordinatorService.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
+
+import { newCoordinatorService } from './serviceOver.ts';
 
 const SECRET = 'system-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
@@ -37,7 +40,7 @@ describe('the hospital system\'s API for encounters and pathways', () => {
 
     before(async () => {
         store = new Store(mkdtempSync(join(tmpdir(), 'pathway-api-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,

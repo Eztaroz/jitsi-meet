@@ -11,17 +11,23 @@ import {
     joinEntry,
     moveEntry,
     questionnaireEntry,
+    reopenEntry,
     stageEntry,
     unrecordedEntry,
     videoEntry
 } from './audit.ts';
 import { type IAppointment, type IAppointmentSource, type IDayAppointmentSource, appointmentKey } from './his.ts';
+import { currentRole, outsideRole } from './actingRole.ts';
 import { signToken } from './jwt.ts';
 import { log } from './log.ts';
-import { localDate, nextMidnight } from './midnight.ts';
+import { lastMidnight, localDate, nextMidnight } from './midnight.ts';
 import { MoveEffects } from './moveEffects.ts';
 import { type IBypassDay, type INhsoChecker, type NhsoStatus, bypassCsv, dayOf } from './nhso.ts';
-import { DONE, allStages, findPathway, resolvePathway, stageName, strandedStages } from './pathways.ts';
+import { type ILayoutRefusal, type ILayoutSource, buildLayout, checkLayout } from './layout.ts';
+import { layoutOfStored } from './layoutStorage.ts';
+import {
+    DONE, EXAMINATION, allStages, findPathway, pathwaysOf, resolvePathway, stageName, strandedStages
+} from './pathways.ts';
 import type { Prosody } from './prosody.ts';
 import {
     type IPatientQuestionnaire,
@@ -37,7 +43,7 @@ import {
     type IOccupant,
     type IRoleMarkers,
     type IRoom,
-    type IStage,
+    type ICatalogStage,
     type IStation,
     type IVideo,
     describeRooms,
@@ -45,6 +51,7 @@ import {
     stationOfLounge,
     stationsOf
 } from './rooms.ts';
+import { migrateAccess } from './roles.ts';
 import {
     type Command,
     type IEncounter,
@@ -247,7 +254,6 @@ export class CoordinatorService {
 
         /** The HIS, read for the day's telemed appointments (ADR 0026). Unset, it is not read for them. */
         dayAppointments?: IDayAppointmentSource;
-        layout: ILayout;
 
         /** The recorder bots that have fallen silent; their consultations are taken over (ADR 0016). Unset, none are. */
         lostRecorderBots?: (claimedBy: string[]) => { id: string; lastSeen: Date; }[];
@@ -323,6 +329,9 @@ export class CoordinatorService {
     private _queue: Promise<unknown> = Promise.resolve();
     private _state: IState;
 
+    /** The layout the service holds; it is swapped whole, never edited, so what holds the old one stays whole. */
+    private _layout: ILayout;
+
     /**
      * Creates the service.
      *
@@ -330,16 +339,27 @@ export class CoordinatorService {
      */
     constructor(opts: CoordinatorService['_opts']) {
         this._opts = opts;
+        // The layout is the database's, read when the service starts: on a standby's taking over, that is now (ADR 0029).
+        this._layout = buildLayout(layoutOfStored(opts.store.layout()));
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const service = this;
+
         this._telemed = new TelemedReader({
-            clinics: this._clinics(),
+            // Read at each use: a layout swapped in while the service runs may add or change clinics.
+            get clinics() {
+                return service._clinics();
+            },
             source: opts.dayAppointments,
             store: opts.store,
             timeZone: opts.timeZone
         });
         this._state = opts.store.load();
 
+        // Every account that exists is given its role, once, from the layout now in the database (ADR 0030).
+        migrateAccess(opts.store, () => this._layout);
+
         // A stage that still holds open encounters cannot be taken out of the configuration (ADR 0013).
-        const stranded = strandedStages(opts.layout, this._state.encounters);
+        const stranded = strandedStages(this._layout, this._state.encounters);
 
         if (stranded.length) {
             throw new Error('the configuration removes a stage that still holds open encounters: '
@@ -351,6 +371,33 @@ export class CoordinatorService {
                 at: new Date(), moveId, reason: 'could_not_send_move', type: 'move_failed'
             }).state)
         });
+    }
+
+    /**
+     * The layout the service holds now.
+     *
+     * @returns {ILayout}
+     */
+    get layout(): ILayout {
+        return this._layout;
+    }
+
+    /**
+     * Swaps the layout the service holds for another, without a restart, once the whole of it passes the layout check.
+     * What happens next follows the new layout; encounters keep the pathway they have.
+     *
+     * @param {ILayoutSource} candidate - The new layout.
+     * @returns {ILayoutRefusal|undefined} The rule it breaks, and why; undefined when it was swapped in.
+     */
+    replaceLayout(candidate: ILayoutSource): ILayoutRefusal | undefined {
+        const layout = buildLayout(candidate);
+        const refusal = checkLayout(layout);
+
+        if (!refusal) {
+            this._layout = layout;
+        }
+
+        return refusal;
     }
 
     /**
@@ -378,7 +425,7 @@ export class CoordinatorService {
      * @returns {Promise<IRoom[]>}
      */
     async rooms(): Promise<IRoom[]> {
-        const rooms = describeRooms(await this._opts.prosody.rooms(), this._opts.roleMarkers, this._opts.layout);
+        const rooms = describeRooms(await this._opts.prosody.rooms(), this._opts.roleMarkers, this.layout);
         const { staffStations } = learnStaffStations(this._state, rooms);
 
         if (staffStations !== this._state.staffStations) {
@@ -495,7 +542,7 @@ export class CoordinatorService {
         return this._serial(async () => {
             this._opts.store.checkWritable();
 
-            const resolved = resolvePathway(this._opts.layout, where);
+            const resolved = resolvePathway(this.layout, where);
 
             if ('reason' in resolved) {
                 return { commands: [], refused: resolved.reason, state: this._state };
@@ -838,7 +885,7 @@ export class CoordinatorService {
      * @returns {Object}
      */
     private _clinicOf(appointment: IAppointment): { center?: string; clinic?: string; } {
-        for (const center of this._opts.layout.centers) {
+        for (const center of this.layout.centers) {
             const clinic = center.clinics?.find(c => c.hisCodes?.includes(appointment.clinicCode));
 
             if (clinic) {
@@ -894,7 +941,7 @@ export class CoordinatorService {
      * @returns {IClinic[]}
      */
     private _clinics(): IClinic[] {
-        return this._opts.layout.centers.flatMap(c => c.clinics ?? []);
+        return this.layout.centers.flatMap(c => c.clinics ?? []);
     }
 
     /**
@@ -912,8 +959,8 @@ export class CoordinatorService {
             const at = new Date();
             const encounter = this._state.encounters.find(e => e.id === encounterId);
             const from = encounter?.stage;
-            const pathwayStages = encounter && (findPathway(this._opts.layout, encounter.pathway)?.stages ?? []).map(s => s.id);
-            const result = step(this._state, { at, encounterId, pathwayStages, stage, type: 'change_stage' });
+            const pathwayStages = encounter && (findPathway(this.layout, encounter.pathway)?.stages ?? []).map(s => s.id);
+            const result = step(this._state, { at, encounterId, issuer, pathwayStages, stage, type: 'change_stage' });
 
             this._commit(result.state);
             this._audit(stageEntry({
@@ -925,12 +972,119 @@ export class CoordinatorService {
     }
 
     /**
+     * Reopens an encounter that was marked done today (ADR 0032): it goes back to the stage before done, at its old
+     * place in that stage's queue. Refused, in this order, when there is no such encounter, when it is not done today,
+     * when its patient has another open encounter and when the stage before done has left its pathway. Audited.
+     *
+     * @param {string} encounterId - The encounter.
+     * @param {string} issuer - The coordinator's verified identity id.
+     * @returns {Promise<Object>} The encounter and its place in its queue, or why it was refused.
+     */
+    reopenEncounter(encounterId: string, issuer: string): Promise<{
+        blocking?: IEncounter;
+        encounter?: IEncounter;
+        queuePosition?: number;
+        refused?: 'hn_has_open_encounter' | 'not_done_today' | 'stage_not_in_pathway' | 'unknown_encounter';
+    }> {
+        return this._serial(async () => {
+            this._opts.store.checkWritable();
+
+            const at = new Date();
+            const found = this._state.encounters.find(e => e.id === encounterId);
+            const doneAt = found?.stage === DONE && !found.unfinished ? found.history.at(-1)?.at : undefined;
+            const doneToday = doneAt !== undefined
+                && doneAt.getTime() >= lastMidnight(at, this._opts.timeZone).getTime();
+            const result = found && doneToday
+                ? step(this._state, { at, encounterId, pathwayStages: this.pathwayStages(found.pathway), type: 'reopen_encounter' })
+                : undefined;
+            let refused: 'hn_has_open_encounter' | 'not_done_today' | 'stage_not_in_pathway' | 'unknown_encounter' | undefined;
+
+            if (!found) {
+                refused = 'unknown_encounter';
+            } else if (!result || result.refused === 'not_done') {
+                refused = 'not_done_today';
+            } else if (result.refused === 'hn_has_open_encounter' || result.refused === 'stage_not_in_pathway') {
+                refused = result.refused;
+            }
+            if (refused || !result?.encounter) {
+                this._audit(reopenEntry({ at, encounterId, issuer, outcome: 'refused', reason: refused }));
+
+                return { blocking: result?.blocking, refused };
+            }
+
+            this._commit(result.state);
+            this._audit(reopenEntry({ at, encounterId, issuer, outcome: 'ok', to: result.encounter.stage }));
+
+            return { encounter: result.encounter, queuePosition: this._queuePlace(result.encounter) };
+        });
+    }
+
+    /**
+     * An open encounter's place in its stage's queue, counted from 1; in examination, in its doctor's queue.
+     *
+     * @param {IEncounter} encounter - The encounter.
+     * @returns {number|undefined}
+     */
+    private _queuePlace(encounter: IEncounter): number | undefined {
+        const now = new Date();
+        const entries = encounter.stage === EXAMINATION
+            ? (encounter.doctor === undefined
+                ? examinationQueues(this._state, now).unassigned
+                : examinationQueues(this._state, now).doctors[encounter.doctor])
+            : queues(this._state, now, [ encounter.stage ])[encounter.stage];
+        const index = entries?.findIndex(e => e.encounterId === encounter.id) ?? -1;
+
+        return index < 0 ? undefined : index + 1;
+    }
+
+    /**
+     * The encounters marked done today, newest first, for the screen's done lane (ADR 0032): the stage before done,
+     * when and by whom, and whether the patient is still in their room. An encounter the midnight close ended is not
+     * done.
+     *
+     * @param {IRoom[]} rooms - The rooms now.
+     * @returns {Object[]}
+     */
+    doneToday(rooms: IRoom[]) {
+        const start = lastMidnight(new Date(), this._opts.timeZone).getTime();
+
+        return this._state.encounters
+            .filter(e => e.stage === DONE && !e.unfinished && e.history.length > 1
+                && (e.history.at(-1)?.at.getTime() ?? 0) >= start)
+            .sort((a, b) => b.stageStartedAt.getTime() - a.stageStartedAt.getTime())
+            .map(e => {
+                const before = e.history[e.history.length - 2];
+                const name = (stage: string) => stageName(this.layout, e.pathway, stage);
+                const staff = e.doneBy && e.doneBy !== 'system' ? this._opts.store.coordinatorAccount(e.doneBy) : undefined;
+
+                return {
+                    appointmentTime: e.appointmentTime,
+                    center: e.center,
+                    clinic: e.clinic,
+                    doctor: e.doctor,
+                    doneAt: e.stageStartedAt,
+                    doneBy: e.doneBy,
+                    doneByName: staff?.name,
+                    encounterId: e.id,
+                    history: e.history.map(h => ({ ...h, name: name(h.stage) })),
+                    hn: e.hn,
+                    inRoom: rooms.some(r => r.kind === 'patient' && sameRoom(r.name, e.hn)
+                        && r.occupants.some(o => o.role === 'patient')),
+                    pathwayStages: this.pathwayStages(e.pathway),
+                    stageBefore: before.stage,
+                    stageBeforeName: name(before.stage),
+                    startedAt: e.startedAt
+                };
+            });
+    }
+
+    /**
      * The health questionnaires the deployment offers.
      *
      * @returns {IQuestionnaire[]}
      */
     questionnaireCatalogue(): IQuestionnaire[] {
-        return this._opts.layout.questionnaires ?? [];
+        return this.layout.questionnaires ?? [];
     }
 
     /**
@@ -939,7 +1093,7 @@ export class CoordinatorService {
      * @returns {IVideo[]}
      */
     videoCatalogue(): IVideo[] {
-        return this._opts.layout.videos ?? [];
+        return this.layout.videos ?? [];
     }
 
     /**
@@ -1133,7 +1287,7 @@ export class CoordinatorService {
      * patient's room that has an open encounter.
      */
     private async _questionnaireOf(identityId: string): Promise<{ encounter: IEncounter; } | undefined> {
-        const rooms = describeRooms(await this._opts.prosody.rooms(), this._opts.roleMarkers, this._opts.layout);
+        const rooms = describeRooms(await this._opts.prosody.rooms(), this._opts.roleMarkers, this.layout);
         const room = rooms.find(r => r.kind === 'patient'
             && r.occupants.some(o => o.role === 'patient' && o.identity?.id === identityId));
         const encounter = room && this._state.encounters.find(e => e.stage !== 'done' && sameRoom(e.hn, room.name));
@@ -1162,7 +1316,7 @@ export class CoordinatorService {
      * @returns {Promise<IRoom|undefined>}
      */
     private async _roomOf(encounter: IEncounter): Promise<IRoom | undefined> {
-        const rooms = describeRooms(await this._opts.prosody.rooms(), this._opts.roleMarkers, this._opts.layout);
+        const rooms = describeRooms(await this._opts.prosody.rooms(), this._opts.roleMarkers, this.layout);
 
         return rooms.find(r => r.kind === 'patient' && sameRoom(r.name, encounter.hn));
     }
@@ -1214,7 +1368,8 @@ export class CoordinatorService {
      * @returns {Promise<{ refused?: JoinRefusal; token?: string; }>}
      */
     async joinRoom(coordinator: { id: string; name?: string; }, room: string): Promise<{ refused?: JoinRefusal; token?: string; }> {
-        const { auditKey: key, layout } = this._opts;
+        const { auditKey: key } = this._opts;
+        const { layout } = this;
         const audit = (outcome: 'ok' | 'refused', reason?: JoinRefusal) =>
             this._audit(joinEntry({ at: new Date(), issuer: coordinator.id, key, layout, outcome, reason, room }));
         const refuse = (reason: JoinRefusal) => {
@@ -1275,7 +1430,8 @@ export class CoordinatorService {
      * @returns {Promise<{ refused?: VideoRefusal; video?: string; }>}
      */
     private async _playVideo(encounterId: string, issuer: string, videoId?: string): Promise<{ refused?: VideoRefusal; video?: string; }> {
-        const { layout, videoBaseUrl, videoPlayer } = this._opts;
+        const { videoBaseUrl, videoPlayer } = this._opts;
+        const { layout } = this;
         const encounter = this._state.encounters.find(e => e.id === encounterId);
         const chosen = videoId ?? encounter?.videos?.[encounter.stage] ?? findPathway(layout, encounter?.pathway ?? '')
                 ?.stages.find(s => s.id === encounter?.stage)?.defaultVideo;
@@ -1419,7 +1575,7 @@ export class CoordinatorService {
      * @returns {Promise<{ refused?: VideoRefusal; }>}
      */
     private async _setVideo(encounterId: string, stage: Stage, videoId: string, issuer: string): Promise<{ refused?: VideoRefusal; }> {
-        const { layout } = this._opts;
+        const { layout } = this;
         const encounter = this._state.encounters.find(e => e.id === encounterId);
         const known = layout.videos?.some(v => v.id === videoId);
         const result = known ? step(this._state, {
@@ -1560,7 +1716,7 @@ export class CoordinatorService {
         if (this._videoWatch) {
             return;
         }
-        this._videoWatch = setInterval(() => {
+        this._videoWatch = outsideRole(() => setInterval(() => {
             if (!this._videos.size) {
                 clearInterval(this._videoWatch);
                 this._videoWatch = undefined;
@@ -1584,7 +1740,7 @@ export class CoordinatorService {
                     }
                 }
             }).catch(() => undefined);
-        }, POLL_MS);
+        }, POLL_MS));
         this._videoWatch.unref();
     }
 
@@ -1609,7 +1765,7 @@ export class CoordinatorService {
         const { room, ...rest } = answers;
         const survey: ISurvey = {
             ...rest,
-            ...placeSurvey({ identityId, layout: this._opts.layout, room, state: this._state }),
+            ...placeSurvey({ identityId, layout: this.layout, room, state: this._state }),
             id: randomUUID(),
             submittedAt: new Date()
         };
@@ -1848,7 +2004,7 @@ export class CoordinatorService {
      * @returns {ITeam[]}
      */
     teams(rooms: IRoom[]): ITeam[] {
-        return describeTeams(this._opts.layout, rooms);
+        return describeTeams(this.layout, rooms);
     }
 
     /**
@@ -1885,22 +2041,42 @@ export class CoordinatorService {
     }
 
     /**
+     * Every center with its shown name and those of its pathways and stations, each falling back to its id.
+     *
+     * @returns {Object[]}
+     */
+    centers(): {
+        id: string;
+        name: string;
+        pathways: { id: string; name: string; }[];
+        stations: { id: string; name: string; }[];
+    }[] {
+        const shown = ({ id, name }: { id: string; name?: string; }) => ({ id, name: name ?? id });
+
+        return this.layout.centers.map(center => ({
+            ...shown(center),
+            pathways: pathwaysOf(center).map(shown),
+            stations: center.stations.map(shown)
+        }));
+    }
+
+    /**
      * The stages of a pathway, in order, from `waiting` to `done`.
      *
      * @param {string} pathway - The pathway's id.
      * @returns {string[]} The stage ids; none when the pathway is not configured.
      */
     pathwayStages(pathway: string): string[] {
-        return (findPathway(this._opts.layout, pathway)?.stages ?? []).map(s => s.id);
+        return (findPathway(this.layout, pathway)?.stages ?? []).map(s => s.id);
     }
 
     /**
      * The stages of the configured pathways, each once, with their names: what the coordinator's screen draws.
      *
-     * @returns {IStage[]}
+     * @returns {ICatalogStage[]}
      */
-    stages(): IStage[] {
-        return allStages(this._opts.layout);
+    stages(): ICatalogStage[] {
+        return allStages(this.layout);
     }
 
     /**
@@ -1920,7 +2096,7 @@ export class CoordinatorService {
             return undefined;
         }
 
-        const name = (stage: string) => stageName(this._opts.layout, encounter.pathway, stage);
+        const name = (stage: string) => stageName(this.layout, encounter.pathway, stage);
 
         return {
             ...encounter,
@@ -1977,7 +2153,7 @@ export class CoordinatorService {
             return { where: 'nowhere' };
         }
         if (here.room.kind === 'lounge') {
-            const station = stationsOf(this._opts.layout).find(s => s.id === here.room.station);
+            const station = stationsOf(this.layout).find(s => s.id === here.room.station);
             const callable = station ? this._callable(station, staff.id, rooms, new Date()).map(c => c.entry) : [];
             const latest = Math.max(...callable.map(e => e.enteredAt.getTime()));
 
@@ -2003,14 +2179,14 @@ export class CoordinatorService {
         const open = this._state.encounters.find(e => e.id === encounter.id);
 
         return {
-            chosenVideo: open?.videos?.[encounter.stage] ?? findPathway(this._opts.layout, encounter.pathway)?.stages
+            chosenVideo: open?.videos?.[encounter.stage] ?? findPathway(this.layout, encounter.pathway)?.stages
                 .find(s => s.id === encounter.stage)?.defaultVideo,
             encounter: { id: encounter.id, stage: encounter.stage, stageName: encounter.stageName },
             videoPlaying: this._videos.has(encounter.id),
-            videos: (this._opts.layout.videos ?? []).map(({ id, title }) => ({ id, title })),
-            stages: (findPathway(this._opts.layout, encounter.pathway)?.stages ?? [])
+            videos: (this.layout.videos ?? []).map(({ id, title }) => ({ id, title })),
+            stages: (findPathway(this.layout, encounter.pathway)?.stages ?? [])
                 .filter(s => s.id !== DONE)
-                .map(({ id, name }) => ({ id, name })),
+                .map(({ id }) => ({ id, name: stageName(this.layout, encounter.pathway, id) })),
             questionnaires: this.questionnaireCatalogue().map(({ id, title }) => ({ id, title })),
             station: here.occupant.station,
             where: 'patients_room'
@@ -2050,7 +2226,7 @@ export class CoordinatorService {
             const result = refused ? undefined : step(this._state, {
                 at,
                 encounterId,
-                pathwayStages: (findPathway(this._opts.layout, encounter?.pathway ?? '')?.stages ?? []).map(s => s.id),
+                pathwayStages: (findPathway(this.layout, encounter?.pathway ?? '')?.stages ?? []).map(s => s.id),
                 stage,
                 type: 'change_stage'
             });
@@ -2073,7 +2249,7 @@ export class CoordinatorService {
             }
 
             // Free for the next patient at once: back to the lounge of their station.
-            const lounge = stationsOf(this._opts.layout).find(s => s.id === here.occupant.station)?.lounge;
+            const lounge = stationsOf(this.layout).find(s => s.id === here.occupant.station)?.lounge;
 
             if (!lounge) {
                 return { encounter: result?.encounter, moved: false };
@@ -2101,7 +2277,7 @@ export class CoordinatorService {
      */
     private _callable(station: IStation, staffId: string, rooms: IRoom[], at: Date): { entry: IQueueEntry; room: IRoom; }[] {
         const entries = stationQueue(this._state, at, { staffId, stages: station.stages },
-            allStages(this._opts.layout).map(s => s.id));
+            allStages(this.layout).map(s => s.id));
         const pending = new Set(this._state.moves.filter(m => ACTIVE_MOVE.has(m.state)).map(m => m.destination));
         const callable: { entry: IQueueEntry; room: IRoom; }[] = [];
 
@@ -2134,7 +2310,7 @@ export class CoordinatorService {
             const rooms = await this.rooms();
             const here = findStaff(rooms, staff.id);
             const station = here?.room.kind === 'lounge'
-                ? stationsOf(this._opts.layout).find(s => s.id === here.room.station)
+                ? stationsOf(this.layout).find(s => s.id === here.room.station)
                 : undefined;
             let refused: IStaffCallNextResult['refused'];
             let target: { encounterId: string; room: IRoom; } | undefined;
@@ -2187,7 +2363,7 @@ export class CoordinatorService {
             ?.name ?? name;
         const moveId = randomUUID();
 
-        this._records.set(moveId, newMoveRecord(issuer));
+        this._records.set(moveId, newMoveRecord(issuer, issuer === 'system' ? undefined : currentRole()));
 
         const result = await this._apply({
             at: new Date(),
@@ -2365,12 +2541,12 @@ export class CoordinatorService {
         this._persist(moveId);
         clearTimeout(this._timers.get(key));
 
-        const handle = setTimeout(() => {
+        const handle = outsideRole(() => setTimeout(() => {
             this._timers.delete(key);
             this._serial(() => this._apply({
                 at: new Date(), moveId, timer, type: 'timer_fired'
             }, [])).catch(error => log.error('a timer failed', { error: (error as Error).name }));
-        }, Math.max(0, deadline.getTime() - Date.now()));
+        }, Math.max(0, deadline.getTime() - Date.now())));
 
         handle.unref();
         this._timers.set(key, handle);
@@ -2393,7 +2569,8 @@ export class CoordinatorService {
                     at: new Date(),
                     issuer: record.issuer,
                     key: this._opts.auditKey,
-                    layout: this._opts.layout
+                    layout: this.layout,
+                    role: record.role
                 }));
                 records.set(move.id, { ...record, audited: true, deadlines: {} });
             }
@@ -2409,8 +2586,11 @@ export class CoordinatorService {
      * @returns {void}
      */
     private _audit(entry: IAuditEntry): void {
+        // A coordinator's action carries the role it was made in (ADR 0030).
+        const role = entry.role ?? (entry.issuer === 'system' ? undefined : currentRole());
+
         try {
-            this._opts.store.addAudit(entry);
+            this._opts.store.addAudit(role ? { ...entry, role } : entry);
         } catch (error) {
             log.error('could not write an audit entry', { error: (error as Error).name });
         }
@@ -2485,7 +2665,8 @@ export class CoordinatorService {
         if (this._poll) {
             return;
         }
-        this._poll = setInterval(() => {
+        // Made outside the request's role: its ticks are no one's action (ADR 0030).
+        this._poll = outsideRole(() => setInterval(() => {
             if (!this._state.moves.some(m => m.state === 'counting_down')) {
                 this._stopPolling();
 
@@ -2496,7 +2677,7 @@ export class CoordinatorService {
 
                 await this._apply({ at: new Date(), rooms, type: 'rooms_snapshot' }, rooms);
             }).catch(() => undefined);
-        }, POLL_MS);
+        }, POLL_MS));
         this._poll.unref();
     }
 

@@ -15,6 +15,8 @@ import { Store } from '../src/store.ts';
 import { HEARTBEAT_MS, LOST_AFTER_MS, WorkerRegistry } from '../src/workerRegistry.ts';
 import { RecorderBotPool } from '../src/workers.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const SECRET = 'system-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -103,7 +105,7 @@ describe('a lost recorder bot\'s consultation is taken over by another (ADR 0016
 
         const registry = new WorkerRegistry({ file, now: () => clock });
 
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: { centers: [] },
             lostRecorderBots: claimed => registry.lostRecorderBots(claimed),

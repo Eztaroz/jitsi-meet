@@ -9,14 +9,17 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
 import type { IAppointment, IAppointmentSource, IDayAppointmentSource, ITelemedAppointment } from '../src/his.ts';
-import { signToken } from '../src/jwt.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import { DatabaseError } from '../src/mariadbClient.ts';
 import type { INhsoChecker } from '../src/nhso.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
 import { Store } from '../src/store.ts';
+
+import { SESSION_KEY, SESSION_TTL_MS, signedInWithRole } from './coordinatorAccess.ts';
+import { newCoordinatorService } from './serviceOver.ts';
 
 const pair = () => generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -25,6 +28,7 @@ const pair = () => generateKeyPairSync('rsa', {
 });
 const hospital = pair();
 const own = pair();
+
 
 const stagesOf = (...ids: string[]) => ids.map(id => ({ id, name: id.toUpperCase() }));
 
@@ -132,7 +136,7 @@ describe('the state of the coordinator screen', () => {
         prosodyRooms = patients.map(patientIn);
 
         store = new Store(dir);
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             appointments,
             auditKey: 'audit-key',
             dayAppointments,
@@ -160,21 +164,22 @@ describe('the state of the coordinator screen', () => {
                 keyFor: async () => hospital.publicKey,
                 marker: parseRoleMarker('user.hospital_role=coordinator', 'X') as never
             },
-            service
+            service,
+            sso: {
+                accounts: store,
+                authMedPsu: {
+                    baseUrl: 'https://auth.example',
+                    clientId: 'client-1',
+                    loginPage: 'https://auth.example/auth/authorize',
+                    redirectUri: 'https://meet.example/coordinator/screen/sso/callback',
+                    scopes: 'profile',
+                    timeoutMs: 1000
+                },
+                sessionKey: SESSION_KEY,
+                sessionTtlMs: SESSION_TTL_MS
+            }
         });
-        const now = Math.floor(Date.now() / 1000);
-        const jwt = signToken({
-            claims: {
-                aud: 'jitsi',
-                context: { user: { hospital_role: 'coordinator', id: 'coord-1' } },
-                exp: now + 3600,
-                iss: 'chat',
-                nbf: now - 60,
-                sub: 'meet.jitsi'
-            },
-            kid: 'hospital/key',
-            privateKey: hospital.privateKey
-        });
+        const jwt = signedInWithRole(store);
 
         server = createServer((req, res) => {
             handle(req, res, req.headers.authorization?.replace('Bearer ', '')).catch(error => {
@@ -224,11 +229,40 @@ describe('the state of the coordinator screen', () => {
         assert.deepEqual(await response.json(), { error: 'database' });
     });
 
+    describe('who the coordinator is', () => {
+        beforeEach(() => open(LAYOUT));
+
+        /** Reads the state signed in with a session of AuthMedPSU's sign-in. */
+        const stateOf = async (id: string) => {
+            const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/screen/api/state`,
+                { headers: { authorization: `Bearer ${signedInWithRole(store, id, { name: `name of ${id}` })}` } });
+
+            assert.equal(response.status, 200);
+
+            return (await response.json() as { coordinator: Record<string, unknown>; }).coordinator;
+        };
+
+        it('says an administrator is one, and nobody else, so that the screen shows its button to them alone', async () => {
+            store.addCoordinatorAccount({ addedAt: new Date(), staffId: 'admin-1' });
+            store.addCoordinatorAccount({ addedAt: new Date(), staffId: 'plain-1' });
+            store.setCoordinatorAdministrator('admin-1', true);
+
+            assert.deepEqual(await stateOf('admin-1'), { administrator: true, id: 'admin-1', name: 'name of admin-1' });
+            assert.deepEqual(await stateOf('plain-1'), { id: 'plain-1', name: 'name of plain-1' });
+
+            // The flag is read at each request.
+            store.setCoordinatorAdministrator('admin-1', false);
+            assert.deepEqual(await stateOf('admin-1'), { id: 'admin-1', name: 'name of admin-1' });
+        });
+    });
+
     describe('of a center with clinics', () => {
         beforeEach(() => open(LAYOUT));
 
         it('lists the center\'s clinics, one without a name by its id', async () => {
-            assert.deepEqual((await state()).clinics, [ { id: 'gyn', name: 'นรีเวช' }, { id: 'med', name: 'med' } ]);
+            assert.deepEqual((await state()).clinics, [
+                { center: 'c1', id: 'gyn', name: 'นรีเวช' }, { center: 'c1', id: 'med', name: 'med' }
+            ]);
         });
 
         it('names the encounter\'s clinic on its queue entry, and none for an encounter without one', async () => {
@@ -821,6 +855,23 @@ describe('the state of the coordinator screen', () => {
                 [ '9000001', 'done', { room: '9000001' } ],
                 [ '9000002', 'done', undefined ],
                 [ '9000003', 'done', { encounterId: again } ]
+            ]);
+        });
+
+        it('sends a done appointment to its card in the done lane while it can be reopened', async () => {
+            booked = [ appointment('9000001'), appointment('9000002') ];
+            await openAndRead([ '9000001', '9000002' ]);
+
+            const first = await start('9000001', { clinic: 'gyn' });
+
+            await start('9000002', { clinic: 'gyn' });
+            await service.changeStage(first, 'done', 'coord-1');
+
+            const listed = (await list()).appointments;
+
+            assert.deepEqual(listed.map(a => [ a.hn, a.status, a.doneCard ]), [
+                [ '9000001', 'done', { encounterId: first } ],
+                [ '9000002', 'serving', undefined ]
             ]);
         });
 

@@ -7,6 +7,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 
 import type { CoordinatorService, VideoRefusal } from './coordinatorService.ts';
+import { encounterBody } from './encounterBody.ts';
 import { HttpError, readJson, send } from './http.ts';
 import { errorCode, log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
@@ -25,7 +26,8 @@ import {
 } from './refusals.ts';
 import type { IMove } from './rules.ts';
 import type { ICoordinatorAuth } from './screenAuth.ts';
-import { type IScreenSso, createScreenRoutes } from './screenRoutes.ts';
+import { createAdminRoutes } from './adminRoutes.ts';
+import { type IScreenSessions, type IScreenSso, createScreenRoutes } from './screenRoutes.ts';
 import { createStaffRoutes } from './staffRoutes.ts';
 import { createSurveyRoutes } from './surveyRoutes.ts';
 import type { WorkerRegistry } from './workerRegistry.ts';
@@ -98,39 +100,6 @@ function attendanceFrom(body: unknown): { center?: string; clinic?: string; visi
     }
 
     return result;
-}
-
-/**
- * Describes an encounter for the API; the HN is only in what is read, never in the id. A stage of the history is
- * named by the pathway, or by its id when the configuration no longer has it.
- *
- * @param {CoordinatorService} service - The coordinator service.
- * @param {string} id - The encounter's id.
- * @returns {Object}
- */
-function encounterBody(service: CoordinatorService, id: string) {
-    const e = service.describeEncounter(id);
-
-    if (!e) {
-        throw new HttpError(404, 'no such encounter');
-    }
-
-    return {
-        center: e.center,
-        clinic: e.clinic,
-        doctor: e.doctor,
-        history: e.history,
-        hn: e.hn,
-        id: e.id,
-        nhso: e.stage === 'done' ? undefined : service.nhsoStatuses()[e.id],
-        pathway: e.pathway,
-        stage: e.stage,
-        stageName: e.stageName,
-        stageStartedAt: e.stageStartedAt,
-        startedAt: e.startedAt,
-        unfinished: e.unfinished,
-        visitNumber: e.visitNumber
-    };
 }
 
 /**
@@ -216,7 +185,7 @@ function reportTime(value: string | null, fallback: Date): Date {
  * must match to send a satisfaction survey; without it there is no survey.
  * @returns {Server}
  */
-export function createApi({ build, holdsLock, pipelineSecret, screen, secret, service, sso, staff, survey, workers }: {
+export function createApi({ build, holdsLock, pipelineSecret, screen, secret, service, sessions, sso, staff, survey, workers }: {
     build?: string;
     holdsLock?: () => boolean;
 
@@ -225,6 +194,9 @@ export function createApi({ build, holdsLock, pipelineSecret, screen, secret, se
     screen?: ICoordinatorAuth;
     secret: string;
     service: CoordinatorService;
+
+    /** How the screen's session tokens are made and checked; the AuthMedPSU sign-in's own when unset. */
+    sessions?: IScreenSessions;
     sso?: IScreenSso;
     staff?: ICoordinatorAuth;
     survey?: ICoordinatorAuth;
@@ -415,7 +387,12 @@ export function createApi({ build, holdsLock, pipelineSecret, screen, secret, se
         return false;
     }
 
-    const handleScreen = createScreenRoutes({ act, screen, service, sso });
+    const handleScreen = createScreenRoutes({ act, screen, service, sessions, sso });
+    const handleAdmin = createAdminRoutes({
+        layout: () => service.layout,
+        service,
+        sso: sso && { accounts: sso.accounts, sessionKey: sso.sessionKey }
+    });
     const handleSurvey = createSurveyRoutes({ auth: survey, service });
     const handleStaff = createStaffRoutes({ auth: staff, service });
 
@@ -434,6 +411,11 @@ export function createApi({ build, holdsLock, pipelineSecret, screen, secret, se
 
         const path = new URL(req.url ?? '/', 'http://localhost').pathname;
 
+        if (path === '/admin' || path.startsWith('/admin/')) {
+            await handleAdmin(req, res, scheme === 'Bearer' ? token : undefined);
+
+            return;
+        }
         if (path.startsWith('/screen')) {
             await handleScreen(req, res, scheme === 'Bearer' ? token : undefined);
 

@@ -21,6 +21,8 @@ import type { RecorderBot } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
@@ -59,7 +61,7 @@ describe('a patient who joins their room with an appointment today gets an encou
             }
         };
         store = new Store(mkdtempSync(join(tmpdir(), 'appointments-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             appointments: { appointments: (hn, date) => his.appointments(hn, date) },
             auditKey: 'audit-key',
             layout: {
@@ -241,7 +243,7 @@ describe('a patient who joins their room with an appointment today gets an encou
     });
 
     it('reads nothing when no HIS is configured', async () => {
-        const plain = new CoordinatorService({
+        const plain = newCoordinatorService({
             auditKey: 'audit-key',
             layout: { centers: [] },
             prosody: { rooms: async () => ({ rooms: [ { name: '1234567', occupants: [ patient('1234567') ] } ] }) } as unknown as Prosody,

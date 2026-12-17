@@ -6,6 +6,7 @@ import { config } from '../../helpers/TestsConfig';
 import {
     callCoordinator,
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     postEncounter,
     screenUrl,
     showScreenView,
@@ -94,6 +95,7 @@ describe('Coordinator: the screen', () => {
     });
 
     it('signs a coordinator in, and shows who', async () => {
+        coordinatorWithRole(coordinatorId, 'ผู้ประสานงาน ก');
         await signIn(tokenOf('coordinator', coordinatorId, 'ผู้ประสานงาน ก'));
         await (await screen.driver.$('#board')).waitForDisplayed({ timeout: 10_000 });
         expect(await (await screen.driver.$('#who-name')).getText()).toBe('ผู้ประสานงาน ก');

@@ -11,12 +11,28 @@ describe('the coordinator screen\'s session token', () => {
     it('says who it is of, with the name, until it expires', () => {
         const token = signSession({ id: '12345', name: 'Coordinator C' }, KEY, 12 * HOUR, NOW);
 
-        assert.deepEqual(verifySession(token, KEY, new Date(NOW.getTime() + 11 * HOUR)), { id: '12345', name: 'Coordinator C' });
+        assert.deepEqual(verifySession(token, KEY, new Date(NOW.getTime() + 11 * HOUR)),
+            { exp: NOW.getTime() / 1000 + 12 * 3600, id: '12345', name: 'Coordinator C' });
         assert.throws(() => verifySession(token, KEY, new Date(NOW.getTime() + 12 * HOUR)), /expired/u);
     });
 
     it('leaves the name out when there is none', () => {
-        assert.deepEqual(verifySession(signSession({ id: '12345' }, KEY, HOUR, NOW), KEY, NOW), { id: '12345' });
+        assert.deepEqual(verifySession(signSession({ id: '12345' }, KEY, HOUR, NOW), KEY, NOW), { exp: NOW.getTime() / 1000 + 3600, id: '12345' });
+    });
+
+    it('names the role the coordinator chose, and none before they have', () => {
+        assert.equal(verifySession(signSession({ id: '12345', role: 'r-1' }, KEY, HOUR, NOW), KEY, NOW).role, 'r-1');
+        assert.equal('role' in verifySession(signSession({ id: '12345' }, KEY, HOUR, NOW), KEY, NOW), false);
+    });
+
+    it('keeps the exp it is given instead of lasting its own time from now', () => {
+        const first = signSession({ id: '12345' }, KEY, HOUR, NOW);
+        const { exp } = verifySession(first, KEY, NOW);
+        const later = new Date(NOW.getTime() + 30 * 60_000);
+        const traded = signSession({ id: '12345', role: 'r-1' }, KEY, HOUR, later, exp);
+
+        assert.equal(verifySession(traded, KEY, later).exp, exp);
+        assert.throws(() => verifySession(traded, KEY, new Date(NOW.getTime() + HOUR)), /expired/u);
     });
 
     it('refuses a token signed with another key, or changed after it was signed', () => {

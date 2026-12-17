@@ -9,6 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - In Thai replies, keep code, file paths, commands, identifiers, config keys and quoted errors or logs exactly as they are; do not translate them.
 - Exception: translation files under `lang/` (such as a Thai `lang/main-th.json`) hold Thai text by design.
 - Exception: the coordinator's screen (`coordinator/src/screen/screen.ts`) keeps its Thai text in the script, by design: the coordinator service runs straight from source with no build step, and the screen is Thai only (story 9 of GitHub #14).
+- Exception: the admin page (`coordinator/src/admin/admin.ts` and `index.html`) keeps its Thai text too, for the same reason: it follows the screen's rule (spec #71).
 
 ## Development Commands
 

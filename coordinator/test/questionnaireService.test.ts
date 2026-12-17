@@ -6,11 +6,14 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { IQuestionnaire } from '../src/questionnaires.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
+
+import { newCoordinatorService } from './serviceOver.ts';
 
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -56,7 +59,7 @@ describe('health questionnaires, through the coordinator service', () => {
     function boot(): CoordinatorService {
         store = new Store(dir);
 
-        return new CoordinatorService({
+        return newCoordinatorService({
             auditKey: 'audit-key',
             layout: LAYOUT,
             prosody: { rooms: async () => ({ rooms: [ { name: 'HN1', occupants } ] }) } as unknown as Prosody,

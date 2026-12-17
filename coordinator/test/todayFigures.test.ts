@@ -8,12 +8,15 @@ import { join } from 'node:path';
 import { after, before, describe, it, mock } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
-import { signToken } from '../src/jwt.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
 import { Store } from '../src/store.ts';
+
+import { sessionsOver, signedInWithRole } from './coordinatorAccess.ts';
+import { newCoordinatorService } from './serviceOver.ts';
 
 const pair = () => generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -71,7 +74,7 @@ describe('today\'s figures of the coordinator screen', () => {
      */
     function startService(): void {
         store = new Store(dir);
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: LAYOUT,
             prosody: { rooms: async () => ({ rooms: [] }), sendMove: async () => undefined } as unknown as Prosody,
@@ -103,7 +106,8 @@ describe('today\'s figures of the coordinator screen', () => {
                 keyFor: async () => hospital.publicKey,
                 marker: parseRoleMarker('user.hospital_role=coordinator', 'X') as never
             },
-            service
+            service,
+            sessions: sessionsOver(store)
         });
 
         server = createServer((req, res) => {
@@ -122,19 +126,7 @@ describe('today\'s figures of the coordinator screen', () => {
      * @returns {Promise<IFigures>}
      */
     async function today(query = ''): Promise<IFigures> {
-        const now = Math.floor(Date.now() / 1000);
-        const jwt = signToken({
-            claims: {
-                aud: 'jitsi',
-                context: { user: { hospital_role: 'coordinator', id: 'coord-1' } },
-                exp: now + 3600,
-                iss: 'chat',
-                nbf: now - 60,
-                sub: 'meet.jitsi'
-            },
-            kid: 'hospital/key',
-            privateKey: hospital.privateKey
-        });
+        const jwt = signedInWithRole(store);
         const response = await fetch(`${base}/today${query}`, { headers: { authorization: `Bearer ${jwt}` } });
 
         assert.equal(response.status, 200);

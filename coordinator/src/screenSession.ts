@@ -19,6 +19,19 @@ export interface IScreenSession {
     /** The staff id AuthMedPSU gave. */
     id: string;
     name?: string;
+
+    /**
+     * The role the coordinator chose after signing in (ADR 0030); none for the token a sign-in gives, which only says who
+     * someone is.
+     */
+    role?: string;
+}
+
+/** A session token as read back: whose, in what role, and until when. */
+export interface IVerifiedSession extends IScreenSession {
+
+    /** When it expires, in seconds since the epoch. */
+    exp: number;
 }
 
 /**
@@ -38,15 +51,18 @@ export function sessionKeyFrom(apiSecret: string): Buffer {
  * @param {Buffer|string} key - The session key.
  * @param {number} ttlMs - How long it lasts.
  * @param {Date} now - When.
+ * @param {number} [expiresAt] - When it expires, in seconds since the epoch, instead of `ttlMs` from now: choosing a role
+ * keeps the exp of the token it came from, so that switching never lengthens the session.
  * @returns {string}
  */
-export function signSession(session: IScreenSession, key: Buffer | string, ttlMs: number, now = new Date()): string {
+export function signSession(session: IScreenSession, key: Buffer | string, ttlMs: number, now = new Date(), expiresAt?: number): string {
     const seconds = Math.floor(now.getTime() / 1000);
     const input = `${Buffer.from(JSON.stringify({ alg: 'HS256', kid: SESSION_KID, typ: 'JWT' })).toString('base64url')}.${
         Buffer.from(JSON.stringify({
-            exp: seconds + Math.floor(ttlMs / 1000),
+            exp: expiresAt ?? seconds + Math.floor(ttlMs / 1000),
             iat: seconds,
             ...session.name ? { name: session.name } : {},
+            ...session.role ? { role: session.role } : {},
             sub: session.id
         })).toString('base64url')}`;
 
@@ -85,10 +101,10 @@ export function isSessionToken(token: string): boolean {
  * @param {string} token - The token.
  * @param {Buffer|string} key - The session key.
  * @param {Date} now - When.
- * @returns {IScreenSession}
+ * @returns {IVerifiedSession}
  * @throws {SignInError} When it is not a good session token, or has expired.
  */
-export function verifySession(token: string, key: Buffer | string, now = new Date()): IScreenSession {
+export function verifySession(token: string, key: Buffer | string, now = new Date()): IVerifiedSession {
     const parts = token.split('.');
 
     if (parts.length !== 3) {
@@ -118,5 +134,10 @@ export function verifySession(token: string, key: Buffer | string, now = new Dat
         throw new SignInError('no_identity');
     }
 
-    return { id: claims.sub, ...typeof claims.name === 'string' && claims.name ? { name: claims.name } : {} };
+    return {
+        exp: claims.exp,
+        id: claims.sub,
+        ...typeof claims.name === 'string' && claims.name ? { name: claims.name } : {},
+        ...typeof claims.role === 'string' && claims.role ? { role: claims.role } : {}
+    };
 }

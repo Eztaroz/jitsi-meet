@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
+import { type ILayoutSource as ILayout, type IPathwaySource as IPathway } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, type IPathway, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
+
+import { newCoordinatorService } from './serviceOver.ts';
 
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -44,7 +47,7 @@ describe('encounters and pathways, through the coordinator service', () => {
     function boot(layout: ILayout): CoordinatorService {
         store = new Store(dir);
 
-        return new CoordinatorService({
+        return newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,
@@ -151,7 +154,8 @@ describe('encounters and pathways, through the coordinator service', () => {
 
             assert.deepEqual(service.stages().map(s => s.id),
                 [ 'waiting', 'registration', 'intake', 'examination', 'aftercare', 'billing', 'pharmacy', 'done' ]);
-            assert.equal(service.stages().find(s => s.id === 'examination')?.name, 'พบแพทย์');
+            // One name per stage across pathways (ADR 0029): the first pathway to name it, here "short", wins.
+            assert.equal(service.stages().find(s => s.id === 'examination')?.name, 'E');
             assert.equal(queues.waiting.length, 1);
             assert.deepEqual(Object.keys(queues).includes('done'), false);
             assert.ok(Object.keys(queues).includes('pharmacy'));

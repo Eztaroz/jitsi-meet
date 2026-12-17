@@ -48,6 +48,17 @@
         done: 'encounter เสร็จแล้ว จึงไม่มีการ์ดให้ไป'
     };
 
+    /** The name of the lane of today's done encounters, which is the board's last. */
+    const DONE_LANE = 'เสร็จสิ้นวันนี้';
+
+    /** Why the service would not reopen an encounter (ADR 0032). */
+    const REOPEN_REFUSALS: Record<string, string> = {
+        'hn_has_open_encounter': 'เปิดกลับไม่ได้: HN นี้มี encounter อื่นเปิดอยู่',
+        'not_done_today': 'เปิดกลับไม่ได้: encounter นี้ไม่ได้เสร็จสิ้นวันนี้',
+        'stage_not_in_pathway': 'เปิดกลับไม่ได้: ขั้นก่อนเสร็จไม่อยู่ใน pathway ของคลินิกนี้แล้ว',
+        'unknown_encounter': 'ไม่พบ encounter นี้'
+    };
+
     /** How long a notice that something went well stays; one that something went wrong stays until it is closed. */
     const OK_NOTICE_MS = 5000;
 
@@ -100,6 +111,11 @@
 
     /** The center's clinics' names, by id, as the last refresh found them. */
     let CLINIC_NAMES: Record<string, string> = {};
+
+    /** The names of the centers, their pathways and their stations, by id, as the last refresh found them. */
+    let CENTER_NAMES: Record<string, string> = {};
+    let PATHWAY_NAMES: Record<string, string> = {};
+    let STATION_NAMES: Record<string, string> = {};
 
     /** The clinic the board shows the patients of now; none while it shows all. */
     let CLINIC_SHOWN = '';
@@ -188,6 +204,9 @@
         open: boolean;
         stages?: string[];
 
+        /** For a lounge, its station's id. */
+        station?: string;
+
         /** For a patient in their room with no encounter, how long the service has seen them so. */
         unqueuedSeconds?: number;
 
@@ -253,6 +272,9 @@
         /** The stations whose staff are in the patient's room now. */
         at?: string[];
 
+        /** The encounter's center, if it has one. */
+        center?: string;
+
         /** The encounter's clinic, if it has one. */
         clinic?: string;
 
@@ -265,6 +287,7 @@
         hn?: string;
 
         /** The stages of the encounter's pathway, in order, from `waiting` to `done`. */
+        pathway?: string;
         pathwayStages: string[];
 
         /** When the encounter started. */
@@ -280,7 +303,15 @@
     }
 
     interface IResult {
-        body: { error?: string; reason?: string; state?: string; token?: string; };
+        body: {
+            clinic?: string;
+            error?: string;
+            queuePosition?: number;
+            reason?: string;
+            stage?: string;
+            state?: string;
+            token?: string;
+        };
         status: number;
     }
 
@@ -299,13 +330,67 @@
     }
 
     interface IClinic {
+
+        /** The center the clinic belongs to; the clinics of a center beyond the role's Viewing are drawn as locked. */
+        center?: string;
         id: string;
         name: string;
     }
 
+    interface ICenterNames {
+        id: string;
+        name: string;
+        pathways: { id: string; name: string; }[];
+        stations: { id: string; name: string; }[];
+    }
+
+    /** An encounter marked done today, as the done lane and its panel have it (ADR 0032). */
+    interface IDoneEntry {
+        appointmentTime?: string;
+        clinic?: string;
+        doctor?: string;
+
+        /** When it was marked done. */
+        doneAt: string;
+
+        /** Who marked it: a staff id, or `system`. */
+        doneBy?: string;
+
+        /** The name of the account that marked it, if the service knows it. */
+        doneByName?: string;
+        encounterId: string;
+
+        /** Every stage it entered, in order, with when and its name. */
+        history: { at: string; name: string; stage: string; }[];
+        hn: string;
+
+        /** Whether the patient is in their room now. */
+        inRoom: boolean;
+
+        /** The stages of the encounter's pathway, in order, from `waiting` to `done`. */
+        pathwayStages: string[];
+
+        /** The stage it returns to when reopened. */
+        stageBefore: string;
+        stageBeforeName: string;
+    }
+
+    /** What a coordinator role sees (Viewing) and may do (Acting): a list of centers times a list of stage ids each. */
+    interface IRoleScope { centers: string[]; stages: string[]; }
+
+    /** A coordinator role (ADR 0030). */
+    interface IRole { acting: IRoleScope; id: string; name: string; viewing: IRoleScope; }
+
+    /** What a role lacks of Acting: the center and stage it would need. */
+    interface ILack { center?: string; stage?: string; }
+
     interface IState {
+        centers?: ICenterNames[];
         clinics: IClinic[];
-        coordinator: { id: string; name?: string; };
+        coordinator: { administrator?: boolean; id: string; name?: string; };
+
+        /** Today's done encounters, newest first (ADR 0032). */
+        done?: IDoneEntry[];
         examination: IExamination;
         moves: IMove[];
 
@@ -316,6 +401,9 @@
         nhso?: { bypass: IBypassDay | null; checked: boolean; statuses: Record<string, NhsoStatus>; };
         questionnaires?: IQuestionnaires;
         queues: Record<string, IQueueEntry[]>;
+
+        /** The role the coordinator works in, as the database has it now. */
+        role?: IRole;
         rooms: IRoom[];
         stages: { id: string; name: string; }[];
         teams: ITeam[];
@@ -340,6 +428,9 @@
 
         /** The patient's card on the board, if they have one: of an encounter in a queue, or of their room. */
         card?: ICardRef;
+
+        /** The card of the done encounter in the done lane, for an appointment that is done and can be reopened. */
+        doneCard?: { encounterId: string; };
 
         /** The clinic's id. */
         clinic: string;
@@ -381,7 +472,9 @@
         done: number;
         hours: { done: number; hour: number; started: number; }[];
         longest?: { seconds: number; since: string; stage: string; };
-        stages: { averageSeconds?: number; id: string; }[];
+
+        /** `null` for a stage beyond the role's Viewing. */
+        stages: { averageSeconds?: number | null; id: string; }[];
         started: number;
     }
 
@@ -390,11 +483,17 @@
         name: string;
     }
 
+    /** A station beyond the role's Viewing: the service sends its id and nothing else. */
+    interface IOutsideStation { id: string; }
+
     interface ITeam {
         busy: (ITeamMember & { hn: string; })[];
         free: ITeamMember[];
         id: string;
         lounge: string;
+
+        /** What the station is called: its name, else its id. */
+        name?: string;
         stages: string[];
     }
 
@@ -410,6 +509,7 @@
      * its encounter stays in one stage, and the open panel for as long as it is open.
      */
     const teamNodes = new Map<string, HTMLDetailsElement>();
+    const outsideNodes = new Map<string, HTMLElement>();
     const columnNodes = new Map<string, HTMLElement>();
     const groupNodes = new Map<string, HTMLElement>();
     const ticketNodes = new Map<string, HTMLElement>();
@@ -454,6 +554,14 @@
     /** The encounter whose panel is open, if one is. */
     let selected: string | undefined;
 
+    /** Whether the open panel is of an encounter that is done, and whether its foot asks to confirm reopening. */
+    let selectedDone = false;
+    let reopenAsk = false;
+
+    /** Whether the done lane is folded to a strip by the coordinator, and its cards by encounter. */
+    let doneLaneFolded = false;
+    const doneNodes = new Map<string, HTMLElement>();
+
     /** The health questionnaires the deployment offers, and those sent to each open encounter, from the last refresh. */
     let questionnaires: IQuestionnaires = { catalogue: [],
         sent: {} };
@@ -470,6 +578,18 @@
     let spotlightTimer: ReturnType<typeof setTimeout> | undefined;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+
+    /** Whether the coordinator is being asked for a role: the board is not read until one is chosen. */
+    let choosing = false;
+
+    /** The role the coordinator works in, from the last state; what lies outside its Viewing is drawn as locked. */
+    let ROLE: IRole | undefined;
+
+    /** The stations beyond the role's Viewing, which the screen draws as dashed chips with their id. */
+    let OUTSIDE_STATIONS: IOutsideStation[] = [];
+
+    /** The centers' ids and names, in the layout's order. */
+    let CENTER_LIST: { id: string; name: string; }[] = [];
 
     /**
      * Finds an element.
@@ -818,6 +938,7 @@
         $('signin').hidden = false;
         $('board').hidden = true;
         $('head').hidden = true;
+        hideRolePages();
         showNhsoControl(false);
         closeClinicChoices();
         showView('queue');
@@ -1057,6 +1178,13 @@
                 ? `อัปเดตจาก HIS ล่าสุด ${clockTime(list.readAt)}${every}`
                 : `ยังไม่มีข้อมูลนัดของวันนี้จาก HIS${every}`;
         }
+
+        // The list holds the appointments of the role's centers alone: it says which centers it leaves out.
+        const outside = CENTER_LIST.filter(c => !seesCenter(c.id)).map(c => c.name);
+
+        if (outside.length) {
+            text += ` · ไม่รวมศูนย์นอกบทบาท: ${outside.join(', ')}`;
+        }
         note.dataset.stale = String(warn);
         $('appts-note-icon').setAttribute('href', warn ? '#i-alert' : '#i-info');
         setText($('appts-note-text'), text);
@@ -1227,6 +1355,7 @@
             serving: STAGE_NAMES[stage ?? ''] ?? 'ระหว่างบริการ'
         }[status];
         const nowhere = NO_CARD[status === 'done' ? 'done' : 'absent'];
+        const { doneCard } = appointment;
 
         chip.title = [
             `HN ${hn}`,
@@ -1234,16 +1363,24 @@
             `แพทย์ ${doctorCode}`,
             stands,
             ...lateMinutes === undefined ? [] : [ `สาย ${lateMinutes} นาที` ],
-            card ? 'กดเพื่อไปที่การ์ด' : nowhere
+            doneCard ? 'กดเพื่อไปที่การ์ดในช่องเสร็จสิ้นวันนี้' : card ? 'กดเพื่อไปที่การ์ด' : nowhere
         ].join(' · ');
         chip.dataset.state = status;
         chip.dataset.late = String(lateMinutes !== undefined);
-        chip.dataset.go = String(Boolean(card));
+        chip.dataset.go = String(Boolean(card || doneCard));
         setText(part('.ap-time'), time ?? '—');
         setText(part('.ap-name'), name || `HN ${hn}`);
         late.hidden = lateMinutes === undefined;
         setText(late, lateMinutes === undefined ? '' : `+${lateMinutes}`);
-        chip.onclick = () => card ? goToCard(card) : say(`HN ${hn}: ${nowhere}`);
+        chip.onclick = () => {
+            if (doneCard) {
+                goToDone(doneCard.encounterId);
+            } else if (card) {
+                goToCard(card);
+            } else {
+                say(`HN ${hn}: ${nowhere}`);
+            }
+        };
     }
 
     /**
@@ -1325,6 +1462,232 @@
     function stageNames(stages: string[]): string {
         return stages.map(id => STAGE_NAMES[id] ?? id).join(' · ');
     }
+
+    /**
+     * Whether the role's Viewing lists a stage. The service sends nothing of a stage beyond it, and the screen draws the
+     * stage as a locked lane.
+     *
+     * @param {string} id - The stage's id.
+     * @returns {boolean}
+     */
+    function seesStage(id: string): boolean {
+        return !ROLE || ROLE.viewing.stages.includes(id);
+    }
+
+    /**
+     * Whether the role's Viewing lists a center.
+     *
+     * @param {string|undefined} id - The center's id.
+     * @returns {boolean}
+     */
+    function seesCenter(id?: string): boolean {
+        return !ROLE || (id !== undefined && ROLE.viewing.centers.includes(id));
+    }
+
+    /**
+     * Whether the role's Acting lists a stage in a center: whether it may act on what is there.
+     *
+     * @param {string|undefined} center - The center's id.
+     * @param {string} stage - The stage's id.
+     * @returns {boolean}
+     */
+    function actsOn(center: string | undefined, stage: string): boolean {
+        return !ROLE || (center !== undefined && ROLE.acting.centers.includes(center) && ROLE.acting.stages.includes(stage));
+    }
+
+    /**
+     * The center of a clinic; of the first center for no clinic, as the service starts such an encounter there.
+     *
+     * @param {string} [clinic] - The clinic's id.
+     * @returns {string|undefined}
+     */
+    function centerOfClinic(clinic?: string): string | undefined {
+        return clinic ? latest?.clinics.find(c => c.id === clinic)?.center : CENTER_LIST[0]?.id;
+    }
+
+    /**
+     * The clinics a patient in no queue can be queued at: those whose center the role acts on `waiting` in.
+     *
+     * @returns {Object[]}
+     */
+    function queueClinics(): IClinic[] {
+        return (latest?.clinics ?? []).filter(c => actsOn(c.center, 'waiting'));
+    }
+
+    /**
+     * Finds an open encounter on the board.
+     *
+     * @param {Function} matches - Whether an entry is the one.
+     * @returns {Object|undefined} The entry and the stage it is in.
+     */
+    function findOpen(matches: (entry: IQueueEntry) => boolean): { entry: IQueueEntry; stage: string; } | undefined {
+        for (const [ stage, entries ] of Object.entries(latest?.queues ?? {})) {
+            const entry = entries.find(matches);
+
+            if (entry) {
+                return { entry, stage };
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * What a role lacks of Acting at a patient's room or a station's lounge, when it lacks something.
+     *
+     * @param {string} name - The room's name.
+     * @returns {Object|undefined}
+     */
+    function roomLack(name: string): ILack | undefined {
+        const room = latest?.rooms.find(r => r.name.toLowerCase() === name.toLowerCase());
+
+        if (!room) {
+            return undefined;
+        }
+        if (room.kind === 'lounge') {
+            const center = latest?.centers?.find(c => c.stations.some(st => st.id === room.station))?.id;
+            const stages = room.stages ?? [];
+
+            return actsOn(center, stages.find(st => actsOn(center, st)) ?? '') ? undefined : { center, stage: stages[0] };
+        }
+
+        const found = room.encounterId ? findOpen(e => e.encounterId === room.encounterId) : undefined;
+
+        if (found) {
+            const center = found.entry.center ?? centerOfClinic(found.entry.clinic);
+
+            return actsOn(center, found.stage) ? undefined : { center, stage: found.stage };
+        }
+
+        // No encounter yet: `waiting` in some center.
+        return CENTER_LIST.some(c => actsOn(c.id, 'waiting')) ? undefined : { stage: 'waiting' };
+    }
+
+    /**
+     * What a control needs of the role's Acting, said as a kind and what it concerns, and what the role lacks of it: the
+     * same rules as the service's, so that the screen locks the controls the service would refuse (ADR 0030).
+     *
+     * `enc:<id>`: an open encounter, its center and current stage. `done:<id>`: reopening, `done` in its center.
+     * `queue:`: starting an encounter, `waiting` where there is a clinic to queue at. `room:<name>`: a room.
+     * `move:<from>|<to>`: both ends. `bypass:`: every center.
+     *
+     * @param {string} need - The need.
+     * @returns {Object|undefined} Nothing when the role may, or when the screen does not know enough to say.
+     */
+    function lackOf(need: string): ILack | undefined {
+        if (!ROLE || !latest) {
+            return undefined;
+        }
+
+        const at = need.indexOf(':');
+        const kind = need.slice(0, at);
+        const arg = need.slice(at + 1);
+
+        if (kind === 'enc') {
+            const found = findOpen(e => e.encounterId === arg);
+            const center = found && (found.entry.center ?? centerOfClinic(found.entry.clinic));
+
+            return !found || actsOn(center, found.stage) ? undefined : { center, stage: found.stage };
+        }
+        if (kind === 'done') {
+            const found = latest.done?.find(d => d.encounterId === arg);
+            const center = found && centerOfClinic(found.clinic);
+
+            return !found || actsOn(center, 'done') ? undefined : { center, stage: 'done' };
+        }
+        if (kind === 'queue') {
+            const clinics = latest.clinics;
+
+            return (clinics.length ? queueClinics().length : actsOn(centerOfClinic(), 'waiting'))
+                ? undefined : { center: clinics.length ? undefined : centerOfClinic(), stage: 'waiting' };
+        }
+        if (kind === 'room') {
+            return roomLack(arg);
+        }
+        if (kind === 'move') {
+            const [ from, to ] = arg.split('|');
+
+            return (from ? roomLack(from) : undefined) ?? (to ? roomLack(to) : undefined);
+        }
+        if (kind === 'bypass') {
+            const missing = CENTER_LIST.find(c => !ROLE?.acting.centers.includes(c.id));
+
+            return missing ? { center: missing.id } : undefined;
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Says in words what a role lacks.
+     *
+     * @param {Object} lack - What it lacks.
+     * @returns {string}
+     */
+    function lackText(lack: ILack): string {
+        const stage = lack.stage ? `ขั้น “${STAGE_NAMES[lack.stage] ?? lack.stage}”` : '';
+        const center = lack.center ? `ศูนย์ “${CENTER_NAMES[lack.center] ?? lack.center}”` : '';
+
+        return `บทบาท “${ROLE?.name ?? ''}” ไม่มีสิทธิ์ดำเนินการ${stage || center ? ` ที่${[ stage, center ].filter(Boolean).join(' ใน')}` : ''}`;
+    }
+
+    /**
+     * Marks a control with what it needs of the role's Acting. One the role lacks stays in place, greyed with a lock, and
+     * pressing it says why.
+     *
+     * @param {HTMLElement} node - The control.
+     * @param {string} need - The need, as `lackOf` has it.
+     * @returns {HTMLElement} The control.
+     */
+    function needs<T extends HTMLElement>(node: T, need: string): T {
+        node.dataset.need = need;
+        node.dataset.title = node.title;
+        lockControl(node);
+
+        return node;
+    }
+
+    /**
+     * Greys a control, with a lock, while its role lacks what it needs; brings it back when it does not.
+     *
+     * @param {HTMLElement} node - The control.
+     * @returns {void}
+     */
+    function lockControl(node: HTMLElement): void {
+        const lack = lackOf(node.dataset.need ?? '');
+        const was = node.classList.contains('locked');
+
+        // The lock itself is drawn by the stylesheet, on the class.
+        node.classList.toggle('locked', Boolean(lack));
+        if (lack) {
+            node.setAttribute('aria-disabled', 'true');
+            node.title = lackText(lack);
+        } else if (was) {
+            node.removeAttribute('aria-disabled');
+            node.title = node.dataset.title ?? '';
+        }
+    }
+
+    /**
+     * Brings every marked control up to date with the role's Acting and the board as it is now.
+     *
+     * @returns {void}
+     */
+    function lockControls(): void {
+        document.querySelectorAll<HTMLElement>('[data-need]').forEach(lockControl);
+    }
+
+    // A locked control is pressed in place: the press says what the role lacks, and goes no further.
+    document.addEventListener('click', event => {
+        const node = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-need]');
+        const lack = node && lackOf(node.dataset.need ?? '');
+
+        if (lack) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            say(lackText(lack), 'warn');
+        }
+    }, true);
 
     /**
      * The tier a wait falls in.
@@ -1471,7 +1834,7 @@
         const listed = (members: ITeamMember[]) => members.map(m => m.name || 'ไม่ระบุชื่อ').join(', ') || '—';
 
         staff.title = teams
-            .map(team => `${team.id}: ว่าง ${listed(team.free)} · ไม่ว่าง ${listed(team.busy)}`)
+            .map(team => `${team.name ?? team.id}: ว่าง ${listed(team.free)} · ไม่ว่าง ${listed(team.busy)}`)
             .join('\n');
     }
 
@@ -1510,14 +1873,31 @@
      */
     function drawTeams(teams: ITeam[]): void {
         // The wait legend shares the strip's row, and stays when there is no station.
-        $('teams-label').hidden = !teams.length;
-        arrange($('team-list'), teams.map(team => {
+        $('teams-label').hidden = !teams.length && !OUTSIDE_STATIONS.length;
+        arrange($('team-list'), [ ...teams.map(team => {
             const node = kept(teamNodes, team.id, () => createTeam(team.id));
 
             updateTeam(node, team);
 
             return node;
-        }));
+        }), ...OUTSIDE_STATIONS.map(station => kept(outsideNodes, station.id, () => createOutsideStation(station.id))) ]);
+        outsideNodes.forEach((_, key) => OUTSIDE_STATIONS.some(s => s.id === key) || outsideNodes.delete(key));
+    }
+
+    /**
+     * Makes the chip of a station beyond the role's Viewing: dashed, with its id and a lock, and nothing of its staff.
+     *
+     * @param {string} station - The station's id.
+     * @returns {HTMLElement}
+     */
+    function createOutsideStation(station: string): HTMLElement {
+        const chip = el('span', undefined, 'team outside-station');
+
+        chip.dataset.station = station;
+        chip.title = `สถานี ${station}: อยู่นอกบทบาทนี้`;
+        chip.append(icon('lock'), el('b', station));
+
+        return chip;
     }
 
     /**
@@ -1531,7 +1911,7 @@
         const summary = el('summary');
 
         node.dataset.station = station;
-        summary.append(el('b', station), el('span', undefined, 'team-dots'), el('span', undefined, 'team-free'),
+        summary.append(el('b'), el('span', undefined, 'team-dots'), el('span', undefined, 'team-free'),
             el('span', undefined, 'team-busy'));
         node.append(summary, el('div', undefined, 'team-pop'));
 
@@ -1549,6 +1929,7 @@
         const pop = node.querySelector('.team-pop') as HTMLElement;
         const stage = stageNames(team.stages);
 
+        setText(node.querySelector('summary b') as Element, team.name ?? team.id);
         setText(node.querySelector('.team-free') as Element, `ว่าง ${team.free.length}`);
         setText(node.querySelector('.team-busy') as Element, `ไม่ว่าง ${team.busy.length}`);
         (node.querySelector('summary') as HTMLElement).title = stage;
@@ -1638,7 +2019,7 @@
     function createUnqueued(hn: string): HTMLElement {
         const card = el('div', undefined, 'uq-card');
         const wait = el('span', undefined, 'uq-wait');
-        const go = button('เข้าคิว', 'uq-go primary', 'arrow');
+        const go = needs(button('เข้าคิว', 'uq-go primary', 'arrow'), 'queue:');
 
         card.dataset.hn = hn;
         wait.append(icon('clock'), el('span', undefined, 'wait'));
@@ -1664,7 +2045,8 @@
         choice.setAttribute('role', 'group');
         choice.setAttribute('aria-label', `เลือกคลินิกของ HN ${hn}`);
         go.addEventListener('click', () => {
-            const clinics = latest?.clinics ?? [];
+            // Only the clinics whose center the role acts on `waiting` in are offered.
+            const clinics = latest?.clinics.length ? queueClinics() : [];
 
             if (clinics.length < 2) {
                 queuePatient(hn, clinics[0], go);
@@ -1697,7 +2079,7 @@
      */
     function drawClinicChoice(action: HTMLElement, hn: string, go: HTMLButtonElement): void {
         const choice = action.querySelector('.uq-clinics') as HTMLElement;
-        const clinics = latest?.clinics ?? [];
+        const clinics = queueClinics();
 
         if (!changed(choice, clinics)) {
             return;
@@ -1818,6 +2200,9 @@
      */
     function drawBoard(state: IState): void {
         CLINIC_NAMES = Object.fromEntries(state.clinics.map(c => [ c.id, c.name ]));
+        CENTER_NAMES = Object.fromEntries((state.centers ?? []).map(c => [ c.id, c.name ]));
+        PATHWAY_NAMES = Object.fromEntries((state.centers ?? []).flatMap(c => c.pathways).map(p => [ p.id, p.name ]));
+        STATION_NAMES = Object.fromEntries((state.centers ?? []).flatMap(c => c.stations).map(s => [ s.id, s.name ]));
 
         // A clinic kept from before that the center no longer has shows all of them.
         CLINIC_SHOWN = state.clinics.some(c => c.id === clinicPick) ? clinicPick : '';
@@ -1857,8 +2242,14 @@
                 return node;
             });
 
+            // A clinic of a center beyond Viewing stays in the list, greyed and struck through, and is not chosen.
+            const outside = Boolean(id) && !seesCenter(state.clinics.find(c => c.id === id)?.center);
+
             setText(choice.firstElementChild as Element, name);
-            choice.dataset.count = String(id ? entries.filter(e => e.clinic === id).length : entries.length);
+            choice.classList.toggle('outside', outside);
+            choice.title = outside ? `${name}: อยู่นอกบทบาทนี้` : '';
+            choice.setAttribute('aria-disabled', String(outside));
+            choice.dataset.count = outside ? '' : String(id ? entries.filter(e => e.clinic === id).length : entries.length);
             choice.setAttribute('aria-pressed', String(id === CLINIC_SHOWN));
 
             return choice;
@@ -1872,6 +2263,9 @@
      * @returns {void}
      */
     function pickClinic(id: string): void {
+        if (id && latest && !seesCenter(latest.clinics.find(c => c.id === id)?.center)) {
+            return;
+        }
         clinicPick = id;
         sessionStorage.setItem(CLINIC_KEY, id);
         if (latest) {
@@ -1947,10 +2341,12 @@
     function drawToday(figures: ITodayFigures): void {
         const { averageSeconds, done, longest, started } = figures;
 
-        setText($('today-toggle-text'), `สถิติวันนี้ · เสร็จ ${done}`);
-        drawTile('today-done', String(done), `จาก ${started} ราย ที่เข้ามา`);
+        setText($('today-toggle-text'), seesStage('done') ? `สถิติวันนี้ · เสร็จ ${done}` : 'สถิติวันนี้');
+        const doneSeen = seesStage('done');
+
+        drawTile('today-done', doneSeen ? String(done) : '–', doneSeen ? `จาก ${started} ราย ที่เข้ามา` : 'ขั้นเสร็จสิ้นอยู่นอกบทบาทนี้');
         drawTile('today-average', averageSeconds === undefined ? '–' : duration(averageSeconds),
-            averageSeconds === undefined ? 'ยังไม่มีรายที่เสร็จ' : 'ของที่เสร็จแล้ววันนี้');
+            doneSeen ? averageSeconds === undefined ? 'ยังไม่มีรายที่เสร็จ' : 'ของที่เสร็จแล้ววันนี้' : 'ขั้นเสร็จสิ้นอยู่นอกบทบาทนี้');
         drawTile('today-longest', longest ? duration(longest.seconds) : '–', longest
             ? `${STAGE_NAMES[longest.stage] ?? longest.stage} ตั้งแต่ ${clockTime(longest.since)}`
             : 'ยังไม่มีการรอ');
@@ -1975,6 +2371,10 @@
         const max = Math.max(WAIT_LONG_SECONDS * 1.4, ...stages.map(s => s.averageSeconds ?? 0));
 
         $('today-stages').replaceChildren(...stages.map(({ averageSeconds }, i) => {
+            if (averageSeconds === null) {
+                return lockedRow(stages[i]?.id ?? '', titles[i]);
+            }
+
             const seconds = averageSeconds ?? 0;
             const minutes = averageSeconds === undefined ? '–' : (averageSeconds / 60).toFixed(1);
             const over = tierOf(seconds) === 'long';
@@ -2000,6 +2400,24 @@
 
             return row;
         }));
+    }
+
+    /**
+     * Makes the row of a stage beyond the role's Viewing in the chart of the stages' averages: its name and a lock.
+     *
+     * @param {string} id - The stage's id.
+     * @param {string} title - Its name.
+     * @returns {HTMLElement}
+     */
+    function lockedRow(id: string, title: string): HTMLElement {
+        const row = el('div', undefined, 'hbar locked');
+
+        row.dataset.stage = id;
+        row.title = `${title}: อยู่นอกบทบาทนี้`;
+        row.append(el('span', title, 'hbar-name'), el('span', undefined, 'hbar-track'), el('span', undefined, 'hbar-value'));
+        (row.lastElementChild as HTMLElement).appendChild(icon('lock'));
+
+        return row;
     }
 
     /**
@@ -2061,7 +2479,7 @@
         const focused = document.activeElement as HTMLElement | null;
         const drawn = new Set<string>();
 
-        arrange(list, STAGES.map(([ id, name, iconName ], index) => {
+        arrange(list, [ ...STAGES.map(([ id, name, iconName ], index) => {
             const column = kept(columnNodes, id, () => createColumn(id, name, iconName));
             const entries = queues[id] ?? [];
             const body = column.querySelector('.col-body') as HTMLElement;
@@ -2075,10 +2493,15 @@
                 return ticket;
             };
 
-            column.classList.toggle('collapsed', !entries.length);
-            column.title = entries.length ? '' : `${name}: ไม่มีผู้ป่วย`;
+            // A stage beyond Viewing is a lane of its own kind: hatched, locked, with nothing in it (ADR 0030).
+            const outside = !seesStage(id);
+
+            column.classList.toggle('outside', outside);
+            column.classList.toggle('collapsed', !outside && !entries.length);
+            column.title = outside ? `${name}: อยู่นอกบทบาทนี้` : entries.length ? '' : `${name}: ไม่มีผู้ป่วย`;
             setText(column.querySelector('.stage-name') as Element, name);
             setText(column.querySelector('h3 .count') as Element, String(entries.length));
+            drawLaneActing(column, id);
             updateColumnStats(column.querySelector('.col-stats') as HTMLElement, entries,
                 teams.filter(team => team.stages.includes(id)), rooms);
             if (id === 'examination') {
@@ -2088,11 +2511,12 @@
             }
 
             return column;
-        }));
+        }), drawDoneLane() ]);
         // A column with patients shares the width, up to a card's comfortable width: a lone column stretched across
         // the screen pushes a card's wait and action far from its HN.
         list.style.gridTemplateColumns = STAGES
-            .map(([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : '2.8rem')
+            .map((([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : seesStage(id) ? '2.8rem' : '3.6rem') as (stage: [string, string, string]) => string)
+            .concat(!seesStage('done') ? '3.6rem' : doneNodes.size && !doneLaneFolded ? 'minmax(14rem, 20rem)' : '2.8rem')
             .join(' ');
         ticketNodes.forEach((_, key) => drawn.has(key) || ticketNodes.delete(key));
 
@@ -2100,6 +2524,528 @@
         if (focused?.isConnected && document.activeElement !== focused) {
             focused.focus({ preventScroll: true });
         }
+    }
+
+    /**
+     * Draws the last lane of the board: today's done encounters, newest first, which can be reopened (ADR 0032). It
+     * folds to a strip, and is a strip while there is nothing in it.
+     *
+     * @returns {HTMLElement}
+     */
+    function drawDoneLane(): HTMLElement {
+        const column = kept(columnNodes, '#done', createDoneColumn);
+        const entries = (latest?.done ?? []).filter(d => !CLINIC_SHOWN || d.clinic === CLINIC_SHOWN);
+        const outside = !seesStage('done');
+        const folded = doneLaneFolded && entries.length > 0;
+        const body = column.querySelector('.col-body') as HTMLElement;
+        const fold = column.querySelector('.lane-fold') as HTMLButtonElement;
+        const drawn = new Set<string>();
+
+        column.classList.toggle('outside', outside);
+        column.classList.toggle('collapsed', !outside && (folded || !entries.length));
+        fold.setAttribute('aria-expanded', String(!folded && entries.length > 0));
+        fold.title = outside ? 'อยู่นอกบทบาทนี้' : folded ? 'กดเพื่อดูรายการที่เสร็จสิ้นวันนี้' : entries.length ? 'กดเพื่อย่อช่องนี้' : '';
+        setText(column.querySelector('h3 .count') as Element, String(entries.length));
+        drawLaneActing(column, 'done');
+        arrange(body, entries.map(d => {
+            const card = kept(doneNodes, d.encounterId, () => createDoneCard(d));
+
+            drawn.add(d.encounterId);
+            updateDoneCard(card, d);
+
+            return card;
+        }));
+        doneNodes.forEach((_, key) => drawn.has(key) || doneNodes.delete(key));
+
+        return column;
+    }
+
+    /**
+     * Makes the done lane: its head, which folds it, and the body its cards go in.
+     *
+     * @returns {HTMLElement}
+     */
+    function createDoneColumn(): HTMLElement {
+        const column = el('div', undefined, 'queue');
+        const title = el('h3');
+        const fold = el('button', DONE_LANE, 'stage-name lane-fold');
+
+        column.id = 'queue-done';
+        column.dataset.stage = 'done';
+        fold.type = 'button';
+        fold.addEventListener('click', () => {
+            doneLaneFolded = !doneLaneFolded;
+            if (latest) {
+                drawBoard(latest);
+            }
+        });
+        title.appendChild(el('span', undefined, 'tile')).appendChild(icon('check'));
+        title.append(fold, el('span', undefined, 'count'), el('span', undefined, 'lane-acting'));
+        column.append(title, createOutsideNote(), el('div', undefined, 'col-body'));
+
+        return column;
+    }
+
+    /**
+     * Makes the card of a done encounter. A click anywhere on it opens its panel.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {HTMLElement}
+     */
+    function createDoneCard(done: IDoneEntry): HTMLElement {
+        const ticket = el('div', undefined, 'ticket done-card');
+        const face = el('div', undefined, 'queue-entry');
+        const open = el('button', undefined, 'card-open');
+        const hn = button(done.hn, 'hn-link');
+
+        open.type = 'button';
+        open.setAttribute('aria-haspopup', 'dialog');
+        open.setAttribute('aria-label', `รายละเอียดของ ${done.hn} ที่เสร็จสิ้นแล้ว`);
+        open.addEventListener('click', () => openDoneDetail(done.encounterId));
+        ticket.addEventListener('click', event => {
+            if (event.detail < 2 && !(event.target as Element).closest('button')) {
+                openDoneDetail(done.encounterId);
+            }
+        });
+        hn.title = 'ดูห้องของผู้ป่วย';
+        hn.addEventListener('click', () => revealRoom(done.hn));
+        face.dataset.encounter = done.encounterId;
+        face.append(open, el('div', undefined, 'card-line'), el('div', undefined, 'done-meta'));
+        face.querySelector('.card-line')?.append(hn, el('span', undefined, 'done-time'));
+        ticket.appendChild(face);
+
+        return ticket;
+    }
+
+    /**
+     * The name a done encounter's marker goes by.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {string}
+     */
+    function doneByName(done: IDoneEntry): string {
+        if (done.doneBy === 'system') {
+            return 'ระบบโรงพยาบาล';
+        }
+
+        return done.doneByName || done.doneBy || '—';
+    }
+
+    /**
+     * Brings a done card up to date: when it was done, by whom, from which stage, and whether its patient has left.
+     *
+     * @param {HTMLElement} card - The card.
+     * @param {Object} done - The done encounter.
+     * @returns {void}
+     */
+    function updateDoneCard(card: HTMLElement, done: IDoneEntry): void {
+        const meta = card.querySelector('.done-meta') as HTMLElement;
+        const line = card.querySelector('.card-line') as HTMLElement;
+
+        setText(line.querySelector('.done-time') as Element, clockTime(done.doneAt));
+        if (changed(meta, [ done, CLINIC_NAMES[done.clinic ?? ''] ])) {
+            meta.textContent = '';
+            if (done.clinic && !CLINIC_SHOWN) {
+                meta.appendChild(el('span', CLINIC_NAMES[done.clinic] ?? done.clinic, 'badge clinic'));
+            }
+            meta.append(el('span', `ก่อนเสร็จ: ${done.stageBeforeName}`), el('span', `โดย ${doneByName(done)}`));
+            if (!done.inRoom) {
+                meta.appendChild(el('span', 'ออกจากห้องแล้ว'));
+            }
+        }
+        card.dataset.selected = String(selectedDone && selected === done.encounterId);
+    }
+
+    /**
+     * Opens a done encounter's panel over the board.
+     *
+     * @param {string} encounterId - The encounter.
+     * @returns {void}
+     */
+    function openDoneDetail(encounterId: string): void {
+        selected = encounterId;
+        selectedDone = true;
+        reopenAsk = false;
+        $('detail').hidden = false;
+        setBehindDetail(true);
+        drawDetail();
+        $('detail').querySelector<HTMLElement>('.sheet-close')?.focus();
+    }
+
+    /**
+     * What stops a done encounter being reopened, if the screen can tell: its patient has another open encounter, or
+     * the stage before done has left its pathway.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {Object|undefined} The words, and the other encounter's card when there is one.
+     */
+    function reopenBlock(done: IDoneEntry): { go?: string; text: string; } | undefined {
+        const other = allEntries().find(e => e.hn === done.hn);
+
+        if (other) {
+            const stage = STAGE_NAMES[stageOf(other)] ?? stageOf(other);
+            const clinic = other.clinic ? CLINIC_NAMES[other.clinic] ?? other.clinic : '';
+
+            return { go: other.encounterId,
+                text: `เปิดกลับไม่ได้: HN นี้มี encounter อื่นเปิดอยู่${clinic ? `ที่คลินิก ${clinic}` : ''} ขั้น “${stage}” ต้องจัดการอันนั้นก่อน` };
+        }
+        if (!done.pathwayStages.includes(done.stageBefore)) {
+            return { text: `เปิดกลับไม่ได้: ขั้น “${done.stageBeforeName}” ไม่อยู่ใน pathway ของคลินิกนี้แล้ว` };
+        }
+
+        return undefined;
+    }
+
+    /**
+     * The stage an open encounter is in, by its entry's history.
+     *
+     * @param {Object} entry - The encounter's entry in its queue.
+     * @returns {string}
+     */
+    function stageOf(entry: IQueueEntry): string {
+        return entry.history[entry.history.length - 1]?.stage ?? '';
+    }
+
+    /**
+     * The place a done encounter would have in its stage's queue if it were reopened now: where its time in that stage
+     * puts it among those waiting there (in examination, among its doctor's).
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {number}
+     */
+    function reopenPlace(done: IDoneEntry): number {
+        const since = Date.parse(done.history[done.history.length - 2]?.at ?? done.doneAt);
+        const queue = done.stageBefore === 'examination'
+            ? (done.doctor === undefined ? latest?.examination.unassigned : latest?.examination.doctors[done.doctor])
+            : latest?.queues[done.stageBefore];
+
+        return 1 + (queue ?? []).filter(e => Date.parse(e.history[e.history.length - 1]?.at ?? '') < since).length;
+    }
+
+    /**
+     * Draws the open panel of a done encounter: the facts, its pathway with where it will return to, and in the foot the
+     * way to reopen it, or why that cannot be.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {void}
+     */
+    function drawDoneDetail(done: IDoneEntry): void {
+        const holder = $('detail');
+        let sheet = holder.querySelector<HTMLElement>('.sheet');
+
+        if (sheet && sheet.dataset.kind !== 'done') {
+            sheet.remove();
+            sheet = null;
+        }
+        if (!sheet) {
+            sheet = holder.appendChild(createDoneSheet(done));
+        }
+        if (sheet.dataset.key !== done.encounterId) {
+            sheet.dataset.key = done.encounterId;
+            reopenAsk = false;
+        }
+
+        const block = reopenBlock(done);
+        const place = reopenPlace(done);
+
+        if (changed(sheet, [ done, block, place, reopenAsk, CLINIC_NAMES, ROLE?.acting ])) {
+            fillDoneSheet(sheet, done, block, place);
+        }
+        doneNodes.forEach((card, key) => {
+            card.dataset.selected = String(key === done.encounterId);
+        });
+    }
+
+    /**
+     * Makes the panel of a done encounter, with the places its parts are drawn in.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {HTMLElement}
+     */
+    function createDoneSheet(done: IDoneEntry): HTMLElement {
+        const sheet = el('aside', undefined, 'sheet');
+        const head = el('div', undefined, 'sheet-head');
+        const top = el('div', undefined, 'sheet-top');
+        const title = el('div', undefined, 'sheet-title');
+        const hn = button(done.hn, 'hn-link sheet-hn');
+        const close = el('button', undefined, 'sheet-close ghost');
+
+        sheet.dataset.kind = 'done';
+        sheet.setAttribute('role', 'dialog');
+        sheet.setAttribute('aria-modal', 'true');
+        sheet.setAttribute('aria-label', `รายละเอียดผู้ป่วย HN ${done.hn} ที่เสร็จสิ้นแล้ว`);
+        hn.title = 'ดูห้องของผู้ป่วย';
+        hn.addEventListener('click', () => revealRoom(done.hn));
+        close.type = 'button';
+        close.setAttribute('aria-label', 'ปิด');
+        close.appendChild(icon('x'));
+        close.addEventListener('click', () => closeDetail());
+        title.append(el('span', 'ผู้ป่วย HN · เสร็จสิ้นแล้ว', 'sheet-eyebrow'), hn);
+        top.append(title, close);
+        head.append(top, el('div', undefined, 'sheet-alerts'), el('dl', undefined, 'facts'));
+        sheet.append(head, el('div', undefined, 'sheet-body'), el('div', undefined, 'sheet-foot'));
+
+        return sheet;
+    }
+
+    /**
+     * Draws the parts of a done encounter's panel that follow what the service says.
+     *
+     * @param {HTMLElement} sheet - The panel.
+     * @param {Object} done - The done encounter.
+     * @param {Object|undefined} block - What stops it being reopened, if anything.
+     * @param {number} place - The place it would have in its queue.
+     * @returns {void}
+     */
+    function fillDoneSheet(sheet: HTMLElement, done: IDoneEntry, block: { go?: string; text: string; } | undefined,
+            place: number): void {
+        const alerts = sheet.querySelector('.sheet-alerts') as HTMLElement;
+        const facts = sheet.querySelector('.facts') as HTMLElement;
+        const body = sheet.querySelector('.sheet-body') as HTMLElement;
+        const foot = sheet.querySelector('.sheet-foot') as HTMLElement;
+        const where = (stage: string) => STAGE_NAMES[stage] ?? stage;
+
+        const lack = lackOf(`done:${done.encounterId}`);
+
+        alerts.textContent = '';
+
+        // Reopening needs Acting on `done` in the encounter's center.
+        if (lack) {
+            const alert = el('div', undefined, 'sheet-alert');
+
+            alert.dataset.kind = 'locked';
+            alert.setAttribute('role', 'alert');
+            alert.append(icon('lock'), el('span', `${lackText(lack)}: เปิดกลับไม่ได้`));
+            alerts.appendChild(alert);
+        }
+        if (block) {
+            const alert = el('div', undefined, 'sheet-alert');
+            const words = el('span', block.text);
+
+            alert.dataset.kind = 'not-in-room';
+            alert.setAttribute('role', 'alert');
+            alert.append(icon('alert'), words);
+            if (block.go) {
+                const goTo = el('button', 'ไปที่การ์ดนั้น', 'ghost goto-card');
+                const target = block.go;
+
+                goTo.type = 'button';
+                goTo.addEventListener('click', () => {
+                    closeDetail(false);
+                    goToCard({ encounterId: target });
+                });
+                words.append(' · ', goTo);
+            }
+            alerts.appendChild(alert);
+        }
+        if (!done.inRoom) {
+            const alert = el('div', undefined, 'sheet-alert');
+
+            alert.dataset.kind = 'info';
+            alert.append(icon('info'), el('span', 'ผู้ป่วยออกจากห้องแล้ว: เปิดกลับได้ การ์ดจะขึ้นว่าไม่อยู่ในห้อง'));
+            alerts.appendChild(alert);
+        }
+        alerts.hidden = !alerts.children.length;
+
+        const rows: [ string, string, string ][] = [
+            [ 'clipboard', 'คลินิก', done.clinic ? CLINIC_NAMES[done.clinic] ?? done.clinic : '—' ],
+            [ 'clock', 'เสร็จเมื่อ', `${clockTime(done.doneAt)} (${Math.max(0, Math.floor((latestAt - Date.parse(done.doneAt)) / 60_000))} นาทีที่แล้ว)` ],
+            [ 'users', 'โดย', doneByName(done) ],
+            [ 'swap', 'ก่อนเสร็จ', done.stageBeforeName ],
+            [ 'stethoscope', 'แพทย์', done.doctor ?? '—' ]
+        ];
+
+        facts.textContent = '';
+        rows.forEach(([ iconName, label, value ]) => {
+            const box = el('div');
+            const name = el('dt');
+
+            name.append(icon(iconName), el('span', label));
+            box.append(name, el('dd', value));
+            facts.appendChild(box);
+        });
+
+        const section = createSection('stages', 'swap', 'ขั้นของผู้ป่วย');
+        const steps = el('ol', undefined, 'steps');
+        const path = done.pathwayStages.includes(done.stageBefore)
+            ? done.pathwayStages
+            : [ ...done.pathwayStages.slice(0, -1), done.stageBefore, 'done' ];
+
+        path.forEach((id, i) => {
+            const step = el('li', undefined, 'step');
+            const row = el('div', undefined, 'step-pick');
+            const mark = el('span', undefined, 'step-mark');
+            const target = id === done.stageBefore;
+            const current = id === 'done';
+            const left = target && !done.pathwayStages.includes(id);
+
+            step.dataset.stage = id;
+            step.dataset.state = current ? 'current' : 'past';
+            step.classList.toggle('target', target);
+            if (current) {
+                step.setAttribute('aria-current', 'step');
+            }
+            if (left) {
+                mark.appendChild(icon('x'));
+            } else if (current) {
+                mark.appendChild(icon('check'));
+            } else {
+                mark.textContent = String(i + 1);
+            }
+            row.append(mark, el('span', `${STAGE_NAMES[id] ?? id}${left ? ' (ไม่อยู่ใน pathway แล้ว)' : ''}`, 'step-name'));
+            if (current || target) {
+                row.appendChild(el('span', current ? 'อยู่ที่นี่' : 'จะกลับไป', 'sheet-tag'));
+            }
+            step.appendChild(row);
+            steps.appendChild(step);
+        });
+        section.append(steps, el('p', 'เปิดกลับได้ถึงเที่ยงคืน ไปที่ขั้นก่อนเสร็จเท่านั้น ถ้าจะไปขั้นอื่น ให้เปิดกลับแล้วเปลี่ยนขั้นตามปกติ', 'sheet-hint'));
+        body.textContent = '';
+        body.appendChild(section);
+
+        foot.textContent = '';
+        if (block) {
+            return;
+        }
+        if (reopenAsk) {
+            const ask = el('div', undefined, 'reopen-confirm');
+            const buttons = el('div');
+            const yes = button('ยืนยัน เปิดกลับ', 'primary reopen-yes', 'swap');
+            const no = button('ไม่', 'secondary reopen-no');
+            const clinic = done.clinic ? ` คลินิก ${CLINIC_NAMES[done.clinic] ?? done.clinic}` : '';
+
+            ask.appendChild(el('p', `เปิด HN ${done.hn} กลับไปขั้น “${where(done.stageBefore)}”${clinic} ลำดับที่ ${place}${done.inRoom ? '' : ' · ผู้ป่วยออกจากห้องแล้ว'}`));
+            yes.addEventListener('click', event => {
+                if (event.detail < 2) {
+                    reopen(done, yes);
+                }
+            });
+            no.addEventListener('click', () => {
+                reopenAsk = false;
+                drawDetail();
+                sheet.querySelector<HTMLElement>('.reopen-go')?.focus();
+            });
+            buttons.append(yes, no);
+            ask.appendChild(buttons);
+            foot.appendChild(ask);
+            if (!sheet.contains(document.activeElement)) {
+                yes.focus();
+            }
+
+            return;
+        }
+
+        const go = needs(button(`เปิดกลับไป ${where(done.stageBefore)}`, 'stage-go primary reopen-go', 'swap'),
+            `done:${done.encounterId}`);
+
+        go.addEventListener('click', () => {
+            reopenAsk = true;
+            drawDetail();
+            sheet.querySelector<HTMLElement>('.reopen-yes')?.focus();
+        });
+        foot.appendChild(go);
+    }
+
+    /**
+     * Reopens a done encounter, and picks its card out at its old place once it is back on the board.
+     *
+     * @param {Object} done - The done encounter.
+     * @param {HTMLButtonElement} trigger - The button that asked, held down until the answer.
+     * @returns {void}
+     */
+    function reopen(done: IDoneEntry, trigger: HTMLButtonElement): void {
+        trigger.disabled = true;
+        act(`/encounters/${encodeURIComponent(done.encounterId)}/reopen`, {}).then(async result => {
+            if (failed(result)) {
+                const clinic = result.body.clinic ? CLINIC_NAMES[result.body.clinic] ?? result.body.clinic : '';
+                const stage = result.body.stage ? STAGE_NAMES[result.body.stage] ?? result.body.stage : '';
+
+                say(result.status === 0 || result.status >= 500
+                    ? 'ติดต่อระบบไม่ได้ เปิดกลับไม่สำเร็จ'
+                    : `${REOPEN_REFUSALS[result.body.error ?? ''] ?? 'เปิดกลับไม่สำเร็จ'}${clinic || stage ? ` (${[ clinic, stage ].filter(Boolean).join(' ขั้น ')})` : ''}`, 'warn');
+                reopenAsk = false;
+                await refresh();
+                trigger.disabled = false;
+
+                return;
+            }
+            say(`เปิด HN ${done.hn} กลับไปขั้น “${STAGE_NAMES[result.body.stage ?? ''] ?? done.stageBeforeName}” แล้ว ลำดับที่ ${result.body.queuePosition ?? '—'}`, 'ok');
+            closeDetail(false);
+            await refresh();
+            if (CLINIC_SHOWN && done.clinic !== CLINIC_SHOWN) {
+                pickClinic('');
+            }
+
+            const card = Array.from(ticketNodes).find(([ key ]) => key.endsWith(`|${done.encounterId}`))?.[1];
+
+            if (card) {
+                spotlight(card);
+            }
+            trigger.disabled = false;
+        });
+    }
+
+    /**
+     * Takes the coordinator from an appointment's chip to the card of its encounter in the done lane, picked out for a
+     * moment.
+     *
+     * @param {string} encounterId - The done encounter.
+     * @returns {void}
+     */
+    function goToDone(encounterId: string): void {
+        closeAppointments(false);
+        showView('queue');
+        say();
+        if (latest && (doneLaneFolded || (CLINIC_SHOWN && !doneNodes.has(encounterId)))) {
+            doneLaneFolded = false;
+            if (CLINIC_SHOWN && latest.done?.find(d => d.encounterId === encounterId)?.clinic !== CLINIC_SHOWN) {
+                pickClinic('');
+            } else {
+                drawBoard(latest);
+            }
+        }
+
+        const card = doneNodes.get(encounterId);
+
+        if (!card) {
+            say('ไม่พบการ์ดในช่องเสร็จสิ้นวันนี้ อาจเปิดกลับไปแล้ว', 'warn');
+
+            return;
+        }
+        spotlight(card);
+        card.querySelector<HTMLElement>('.card-open')?.focus({ preventScroll: true });
+    }
+
+    /**
+     * Says on a lane the role sees what it may not do there: "view only" where it acts in no center, "some centers" where
+     * it acts in some of those it views (ADR 0030).
+     *
+     * @param {HTMLElement} column - The lane.
+     * @param {string} stage - Its stage.
+     * @returns {void}
+     */
+    function drawLaneActing(column: HTMLElement, stage: string): void {
+        const note = column.querySelector('.lane-acting') as HTMLElement;
+        const viewed = ROLE?.viewing.centers ?? [];
+        const acts = ROLE?.acting.stages.includes(stage) ? ROLE.acting.centers.filter(c => viewed.includes(c)) : viewed;
+        const text = !ROLE || !seesStage(stage) ? '' : !acts.length ? 'ดูอย่างเดียว' : acts.length < viewed.length ? 'บางศูนย์' : '';
+
+        setText(note, text);
+        note.hidden = !text;
+        note.title = text === 'ดูอย่างเดียว' ? 'บทบาทนี้ทำอะไรในขั้นนี้ไม่ได้' : text ? 'บทบาทนี้ทำได้เฉพาะบางศูนย์ในขั้นนี้' : '';
+    }
+
+    /**
+     * Makes what a lane beyond the role's Viewing says: a lock and "outside the role". Only such a lane shows it.
+     *
+     * @returns {HTMLElement}
+     */
+    function createOutsideNote(): HTMLElement {
+        const note = el('div', undefined, 'outside-note');
+
+        note.append(icon('lock'), el('span', 'นอกบทบาท'));
+
+        return note;
     }
 
     /**
@@ -2117,8 +3063,8 @@
         column.id = `queue-${id}`;
         column.dataset.stage = id;
         title.appendChild(el('span', undefined, 'tile')).appendChild(icon(iconName));
-        title.append(el('span', name, 'stage-name'), el('span', undefined, 'count'));
-        column.append(title, createColumnStats(), el('div', undefined, 'col-body'));
+        title.append(el('span', name, 'stage-name'), el('span', undefined, 'count'), el('span', undefined, 'lane-acting'));
+        column.append(title, createOutsideNote(), createColumnStats(), el('div', undefined, 'col-body'));
 
         return column;
     }
@@ -2197,7 +3143,7 @@
         });
         const end = el('span', undefined, 'card-end');
 
-        end.append(wait, joinButton(entry.hn || '', 'card-join', true), go);
+        end.append(wait, joinButton(entry.hn || '', 'card-join', true), needs(go, `enc:${entry.encounterId}`));
         line.append(el('span', undefined, 'position'), hn, end);
         face.append(open, line, el('div', undefined, 'card-badges'));
         ticket.appendChild(face);
@@ -2344,6 +3290,7 @@
      */
     function openDetail(encounterId: string): void {
         selected = encounterId;
+        selectedDone = false;
         $('detail').hidden = false;
         setBehindDetail(true);
         drawDetail();
@@ -2364,12 +3311,17 @@
         const encounterId = selected;
 
         selected = undefined;
+        selectedDone = false;
+        reopenAsk = false;
         $('detail').hidden = true;
         $('detail').querySelector('.sheet')?.remove();
         setBehindDetail(false);
 
         let card: HTMLElement | undefined;
 
+        doneNodes.forEach(card => {
+            card.dataset.selected = 'false';
+        });
         ticketNodes.forEach((ticket, key) => {
             ticket.dataset.selected = 'false';
             if (key.endsWith(`|${encounterId}`)) {
@@ -2411,6 +3363,13 @@
         const stage = STAGES[index]?.[0];
         const entry = stage === undefined ? undefined : queues[stage]?.find(isIt);
 
+        const done = entry || !selectedDone ? undefined : latest?.done?.find(d => d.encounterId === selected);
+
+        if (done) {
+            drawDoneDetail(done);
+
+            return;
+        }
         if (!entry) {
             closeDetail();
 
@@ -2419,6 +3378,11 @@
 
         const key = `${stage}|${selected}`;
         const holder = $('detail');
+
+        // The encounter was reopened while its done panel was open: the panel is of an open encounter now.
+        if (holder.querySelector<HTMLElement>('.sheet')?.dataset.kind === 'done') {
+            holder.querySelector('.sheet')?.remove();
+        }
         const sheet = holder.querySelector<HTMLElement>('.sheet') ?? holder.appendChild(createSheet(entry));
 
         if (sheet.dataset.key !== key) {
@@ -2469,6 +3433,8 @@
         title.append(el('span', 'ผู้ป่วย HN', 'sheet-eyebrow'), hn);
         top.append(title, joinButton(entry.hn || '', 'sheet-join secondary'), close);
         head.append(top, el('div', undefined, 'sheet-alerts'), createMeter(), el('dl', undefined, 'facts'));
+        needs(go, `enc:${entry.encounterId}`);
+        needs(done, `enc:${entry.encounterId}`);
 
         // The second click of a double click would send the patient on twice.
         go.addEventListener('click', event => {
@@ -2538,7 +3504,12 @@
     function drawRoomAlerts(box: HTMLElement, entry: IQueueEntry): void {
         const { notInRoom, unrecorded } = roomTroubles(entry);
         const alerts: { icon: string; kind: string; text: string; }[] = [];
+        const lack = lackOf(`enc:${entry.encounterId}`);
 
+        // Without Acting on its center and stage the panel is to be read only, and every control in it is locked.
+        if (lack) {
+            alerts.push({ icon: 'lock', kind: 'locked', text: `${lackText(lack)}: ดูได้อย่างเดียว ปุ่มทั้งหมดในหน้านี้ถูกล็อก` });
+        }
         if (unrecorded) {
             alerts.push({ icon: 'recoff', kind: 'unrecorded', text: `ห้องนี้${UNRECORDED}: ${UNRECORDED_HINT}` });
         }
@@ -2660,8 +3631,18 @@
                 ? [ { icon: 'key', key: 'nhso', label: 'สปสช.', tone: nhso,
                     value: NHSO_LABELS[nhso][0].replace('สปสช. ', '') } ]
                 : [],
-            { icon: 'users', key: 'at', label: 'เจ้าหน้าที่อยู่ด้วย', value: entry.at?.join(', ') || 'ไม่มี' }
+            { icon: 'users',
+                key: 'at',
+                label: 'เจ้าหน้าที่อยู่ด้วย',
+                value: entry.at?.map(id => STATION_NAMES[id] ?? id).join(', ') || 'ไม่มี' }
         ];
+
+        if (entry.center && CENTER_NAMES[entry.center]) {
+            facts.push({ icon: 'door', key: 'center', label: 'ศูนย์', value: CENTER_NAMES[entry.center] });
+        }
+        if (entry.pathway && PATHWAY_NAMES[entry.pathway] && PATHWAY_NAMES[entry.pathway] !== 'default') {
+            facts.push({ icon: 'swap', key: 'pathway', label: 'เส้นทาง', value: PATHWAY_NAMES[entry.pathway] });
+        }
 
         if (entry.clinic) {
             facts.push({ icon: 'clipboard', key: 'clinic', label: 'คลินิก', value: CLINIC_NAMES[entry.clinic] ?? entry.clinic });
@@ -2728,7 +3709,11 @@
             } else {
                 mark.textContent = String(i + 1);
             }
-            tag.textContent = current ? 'อยู่ที่นี่' : 'จะส่งไป';
+            tag.textContent = current ? 'อยู่ที่นี่' : seesStage(id) ? 'จะส่งไป' : 'บทบาทนี้ไม่เห็นขั้นนี้';
+            if (!current && !seesStage(id)) {
+                step.classList.add('outside');
+                row.title = `${STAGE_NAMES[id] ?? id}: อยู่นอกบทบาทนี้`;
+            }
             row.append(mark, el('span', STAGE_NAMES[id] ?? id, 'step-name'), tag);
 
             // A stage ahead, even one the patient was sent back from, shows no time: only what is behind them does.
@@ -2741,6 +3726,7 @@
                 step.setAttribute('aria-current', 'step');
             } else {
                 row.setAttribute('type', 'button');
+                needs(row, `enc:${entry.encounterId}`);
                 row.addEventListener('click', () => {
                     sheet.dataset.target = id;
                     updateStepper(sheet);
@@ -2826,6 +3812,8 @@
             input.value = '';
             setDoctor(entry, doctor || null, set);
         });
+        needs(set, `enc:${entry.encounterId}`);
+        needs(input, `enc:${entry.encounterId}`);
         other.append(input, set);
         section.append(el('div', undefined, 'doctor-chips'), other);
 
@@ -2872,6 +3860,7 @@
 
         chip.type = 'button';
         chip.dataset.doctor = id;
+        needs(chip, `enc:${entry.encounterId}`);
         chip.addEventListener('click', () => {
             if (chip.getAttribute('aria-pressed') !== 'true') {
                 setDoctor(entry, id || null, chip);
@@ -2892,6 +3881,7 @@
         const now = el('div', undefined, 'sheet-item video-stage');
         const toggle = button('', 'video-toggle secondary', 'play');
 
+        needs(toggle, `enc:${entry.encounterId}`);
         toggle.addEventListener('click', () => toggleVideo(entry, PLAYING_VIDEOS.has(entry.encounterId), toggle));
         now.append(el('span', undefined, 'sheet-item-name video-now'), toggle);
 
@@ -2930,6 +3920,8 @@
                 choose.dataset.video = video.id;
                 choose.title = 'ตั้งเป็นวิดีโอของขั้นนี้สำหรับผู้ป่วยรายนี้';
                 choose.setAttribute('aria-label', `ตั้ง ${video.title} เป็นวิดีโอของขั้นนี้`);
+                needs(choose, `enc:${entry.encounterId}`);
+                needs(play, `enc:${entry.encounterId}`);
                 choose.addEventListener('click', () => chooseVideo(entry, stage, video.id, choose));
                 play.dataset.video = video.id;
                 play.setAttribute('aria-label', `เล่น ${video.title}`);
@@ -2996,6 +3988,7 @@
             if (catalogue.some(q => q.id === id)) {
                 const send = button(sendings.length ? 'ส่งอีกครั้ง' : 'ส่ง', 'questionnaire-send secondary', 'arrow');
 
+                needs(send, `enc:${entry.encounterId}`);
                 send.setAttribute('aria-label', `ส่งแบบสอบถาม ${title}`);
                 send.addEventListener('click', () => sendQuestionnaire(entry, id, send));
                 row.appendChild(send);
@@ -3129,6 +4122,15 @@
         if (!destination) {
             return;
         }
+
+        // Both ends need Acting: the room they are in, and the one they go to.
+        const lack = lackOf(`move:${room}|${destination}`);
+
+        if (lack) {
+            say(lackText(lack), 'warn');
+
+            return;
+        }
         trigger.disabled = true;
         act('/moves', { from: { endpointId,
             room },
@@ -3217,6 +4219,7 @@
         }
         join.title = 'เข้าห้องของผู้ป่วยในแท็บใหม่';
         join.setAttribute('aria-label', `เข้าห้องของ ${hn} ในแท็บใหม่`);
+        needs(join, `room:${hn}`);
         join.addEventListener('click', event => {
             // The second click of a double click would ask again before the tab has left about:blank.
             if (event.detail < 2) {
@@ -3244,6 +4247,9 @@
                 say('encounter นี้เสร็จสิ้นแล้ว', 'warn');
             } else if (failed(result)) {
                 say('เปลี่ยนขั้นไม่สำเร็จ', 'error');
+            } else if (!seesStage(stage)) {
+                // Sent beyond the role's Viewing, the card leaves the board: the next state has nothing of it.
+                say(`ส่ง ${hn} ไปขั้น “${STAGE_NAMES[stage] ?? stage}” แล้ว การ์ดออกจากบอร์ดนี้เพราะขั้นนั้นอยู่นอกบทบาท “${ROLE?.name ?? ''}”`, 'ok');
             } else if (stage === 'done') {
                 say(`${hn} เสร็จสิ้นแล้ว`, 'ok');
             } else {
@@ -3345,6 +4351,14 @@
             group.append(head, grid);
             list.appendChild(group);
         });
+        if (OUTSIDE_STATIONS.length) {
+            const note = el('div', undefined, 'room-group outside-stations');
+            const head = el('h3', undefined, 'group-head');
+
+            head.append(icon('lock'), el('span', 'สถานีนอกบทบาทนี้'));
+            note.append(head, ...OUTSIDE_STATIONS.map(station => createOutsideStation(station.id)));
+            list.appendChild(note);
+        }
         document.querySelectorAll<HTMLElement>('#kind-filter button').forEach(b => {
             const count = b.dataset.kind ? rooms.filter(r => r.kind === b.dataset.kind).length : rooms.length;
 
@@ -3466,7 +4480,7 @@
         const key = `move|${room.name}|${o.endpointId}`;
         const controls = el('div', undefined, 'move');
         const pick = el('select', undefined, 'move-to');
-        const go = button('ย้าย', 'move-go primary', 'arrow');
+        const go = needs(button('ย้าย', 'move-go primary', 'arrow'), `move:${room.name}|`);
 
         // A patient's room that is in no list can be named by its HN; the service refuses it while it is closed.
         const typed = el('input', undefined, 'move-hn');
@@ -4061,6 +5075,7 @@
             closeDetail();
         }
     });
+    $('nhso-toggle').dataset.need = 'bypass:';
     $('nhso-toggle').addEventListener('click', () => {
         const cancel = Boolean(bypass);
         const sure = cancel
@@ -4084,6 +5099,236 @@
     });
 
     /**
+     * Hides the pages of choosing a role, and the chip's list.
+     *
+     * @returns {void}
+     */
+    function hideRolePages(): void {
+        choosing = false;
+        $('role-picker').hidden = true;
+        $('no-access').hidden = true;
+        $('role-pop').hidden = true;
+        $('role-chip').setAttribute('aria-expanded', 'false');
+    }
+
+    /**
+     * Says in a few words what a role sees and does.
+     *
+     * @param {IRole} role - The role.
+     * @returns {string}
+     */
+    function describeRole(role: IRole): string {
+        const scope = (s: IRoleScope) => (s.centers.length && s.stages.length ? `${s.centers.length} ศูนย์ × ${s.stages.length} ขั้น` : 'ไม่มี');
+
+        return `เห็น: ${scope(role.viewing)} · ทำได้: ${scope(role.acting)}`;
+    }
+
+    /**
+     * Draws the buttons of a list of roles, one for each.
+     *
+     * @param {HTMLElement} list - Where.
+     * @param {IRole[]} roles - The roles.
+     * @param {string} [current] - The role the coordinator works in now.
+     * @returns {void}
+     */
+    function drawRoleButtons(list: HTMLElement, roles: IRole[], current?: string): void {
+        list.replaceChildren(...roles.map(role => {
+            const button = document.createElement('button');
+            const name = document.createElement('b');
+            const description = document.createElement('span');
+
+            button.type = 'button';
+            button.dataset.role = role.id;
+            button.setAttribute('aria-current', String(role.id === current));
+            name.textContent = role.name;
+            description.className = 'role-desc';
+            description.textContent = describeRole(role);
+            button.append(name, description);
+            button.addEventListener('click', () => pickRole(role.id));
+
+            return button;
+        }));
+    }
+
+    /**
+     * Shows the role the coordinator works in on the header's chip.
+     *
+     * @param {IRole|undefined} role - The role.
+     * @returns {void}
+     */
+    function drawRoleChip(role?: IRole): void {
+        $('role-chip').hidden = !role;
+        $('role-chip-name').textContent = role?.name ?? '';
+        $('role-chip').title = role ? `${role.name}: ${describeRole(role)}` : '';
+    }
+
+    /**
+     * Asks the service which roles the account holds, and has the coordinator choose one: the page of choices, or the
+     * page that says there is none; one role is taken without asking, unless a message has something to say first.
+     *
+     * @param {string} token - The token the roles are asked with.
+     * @param {string} [message] - Why the coordinator is asked again.
+     * @returns {Promise<void>}
+     */
+    function chooseRole(token: string, message?: string): Promise<void> {
+        const stale = () => sessionStorage.getItem(TOKEN_KEY) !== token;
+
+        choosing = true;
+        clearTimeout(timer);
+
+        return fetch('screen/api/roles', { headers: { Authorization: `Bearer ${token}` } })
+            .then(response => {
+                if (stale()) {
+                    return undefined;
+                }
+                if (response.status === 401 || response.status === 403) {
+                    return response.json().then((body: { error: string; }) => {
+                        showSignIn(ERRORS[body.error] || 'เข้าสู่ระบบไม่ได้');
+                    });
+                }
+                if (!response.ok) {
+                    throw new Error('roles');
+                }
+
+                return response.json().then((body: { administrator: boolean; roles: IRole[]; }) => {
+                    if (stale()) {
+                        return undefined;
+                    }
+                    $('signin').hidden = true;
+                    $('board').hidden = true;
+                    $('head').hidden = true;
+                    if (!body.roles.length) {
+                        $('role-picker').hidden = true;
+                        $('no-access').hidden = false;
+                        $('no-access-admin').hidden = !body.administrator;
+
+                        return undefined;
+                    }
+                    if (body.roles.length === 1 && !message) {
+                        return pickRole(body.roles[0]?.id ?? '');
+                    }
+                    $('no-access').hidden = true;
+                    $('role-picker').hidden = false;
+                    $('picker-message').hidden = !message;
+                    $('picker-message').textContent = message ?? '';
+                    drawRoleButtons($('picker-list'), body.roles);
+
+                    return undefined;
+                });
+            })
+            .catch(() => {
+                if (stale()) {
+                    return;
+                }
+
+                // The service could not be asked: try again as the board does.
+                choosing = false;
+                showLive(false);
+                timer = setTimeout(refresh, REFRESH_MS);
+            });
+    }
+
+    /**
+     * Chooses the role to work in, or switches to another: the service answers a new token that names it and ends when
+     * the first one does.
+     *
+     * @param {string} roleId - The role's id.
+     * @returns {Promise<void>}
+     */
+    function pickRole(roleId: string): Promise<void> {
+        const token = sessionStorage.getItem(TOKEN_KEY);
+
+        if (!token) {
+            showSignIn();
+
+            return Promise.resolve();
+        }
+        $('role-pop').hidden = true;
+
+        return fetch('screen/api/role', {
+            body: JSON.stringify({ role: roleId }),
+            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            method: 'POST'
+        })
+            .then(response => {
+                if (sessionStorage.getItem(TOKEN_KEY) !== token) {
+                    return undefined;
+                }
+                if (response.ok) {
+                    return response.json().then((body: { role: IRole; token: string; }) => {
+                        const switched = !$('board').hidden;
+
+                        sessionStorage.setItem(TOKEN_KEY, body.token);
+                        hideRolePages();
+
+                        // What was picked in one role may not exist in the next.
+                        if (switched) {
+                            closeDetail(false);
+                            closeAppointments(false);
+                            latest = undefined;
+                            clinicPick = '';
+                            sessionStorage.removeItem(CLINIC_KEY);
+                            say(`ตอนนี้ทำงานในบทบาท "${body.role.name}"`, 'ok');
+                        }
+
+                        return refresh();
+                    });
+                }
+
+                return response.json().then((body: { error: string; }) => {
+                    if (body.error === 'role_withdrawn') {
+                        return chooseRole(token, 'บทบาทนี้ถูกถอนออกแล้ว กรุณาเลือกบทบาทอื่น');
+                    }
+                    showSignIn(ERRORS[body.error] || 'เข้าสู่ระบบไม่ได้');
+
+                    return undefined;
+                });
+            })
+            .catch(() => {
+                say('เลือกบทบาทไม่สำเร็จ ลองใหม่อีกครั้ง', 'error');
+            });
+    }
+
+    $('role-chip').addEventListener('click', () => {
+        const token = sessionStorage.getItem(TOKEN_KEY);
+        const pop = $('role-pop');
+
+        if (!pop.hidden) {
+            pop.hidden = true;
+            $('role-chip').setAttribute('aria-expanded', 'false');
+
+            return;
+        }
+        if (!token) {
+            return;
+        }
+
+        // The roles as they are now: an administrator may have given or taken one since the page asked.
+        fetch('screen/api/roles', { headers: { Authorization: `Bearer ${token}` } })
+            .then(response => (response.ok ? response.json() : undefined))
+            .then((body?: { roles: IRole[]; }) => {
+                if (!body || sessionStorage.getItem(TOKEN_KEY) !== token) {
+                    return;
+                }
+                drawRoleButtons($('role-pop-list'), body.roles, latest?.role?.id);
+                pop.hidden = false;
+                $('role-chip').setAttribute('aria-expanded', 'true');
+            })
+            .catch(() => undefined);
+    });
+    document.addEventListener('click', event => {
+        if (!$('role-pop').hidden && !(event.target as HTMLElement).closest('.role')) {
+            $('role-pop').hidden = true;
+            $('role-chip').setAttribute('aria-expanded', 'false');
+        }
+    });
+    $('picker-sign-out').addEventListener('click', () => showSignIn());
+    $('no-access-sign-out').addEventListener('click', () => showSignIn());
+    $('no-access-admin').addEventListener('click', () => {
+        window.open(`admin#jwt=${encodeURIComponent(sessionStorage.getItem(TOKEN_KEY) ?? '')}`, '_blank');
+    });
+
+    /**
      * Reads the state from the service and draws it.
      *
      * @returns {Promise<void>} Resolved once it is drawn, or could not be read.
@@ -4094,6 +5339,9 @@
         if (!token) {
             showSignIn();
 
+            return Promise.resolve();
+        }
+        if (choosing) {
             return Promise.resolve();
         }
 
@@ -4107,6 +5355,13 @@
                 }
                 if (response.status === 401 || response.status === 403) {
                     return response.json().then((body: { error: string; }) => {
+                        // A token that names no role is for choosing one; a role taken away sends back to the choice (ADR 0030).
+                        if (body.error === 'no_role_chosen') {
+                            return chooseRole(token);
+                        }
+                        if (body.error === 'role_withdrawn') {
+                            return chooseRole(token, 'บทบาทที่ใช้อยู่ถูกถอนออกหรือเปลี่ยนแล้ว กรุณาเลือกบทบาทอีกครั้ง');
+                        }
                         showSignIn(ERRORS[body.error] || 'เข้าสู่ระบบไม่ได้');
                     });
                 }
@@ -4131,10 +5386,21 @@
                     const who = state.coordinator.name || state.coordinator.id;
 
                     $('signin').hidden = true;
+                    hideRolePages();
                     $('board').hidden = false;
                     $('head').hidden = false;
+                    drawRoleChip(state.role);
+                    ROLE = state.role;
+                    CENTER_LIST = (state.centers ?? []).map(c => ({ id: c.id, name: c.name }));
+
+                    // A station beyond Viewing comes by its id alone: it is drawn as a chip, and is no team.
+                    const stations = state.teams as (IOutsideStation | ITeam)[];
+
+                    OUTSIDE_STATIONS = stations.filter(t => !('stages' in t));
+                    state.teams = stations.filter((t): t is ITeam => 'stages' in t);
                     $('who-name').textContent = who;
                     $('who-avatar').textContent = initials(who);
+                    $('admin-open').hidden = !state.coordinator.administrator;
                     $('problem').hidden = true;
                     showLive(true);
                     useStages(state.stages);
@@ -4165,6 +5431,7 @@
                         drawRooms(state.rooms, state.moves);
                     }
                     drawOutcomes(state.moves);
+                    lockControls();
 
                     // After the rooms, which tell the movers' names.
                     drawMoves(state.moves, now);
@@ -4187,7 +5454,7 @@
                 // Only while the popup is open, and after the state: its cards are then on the board.
                 loadAppointments();
                 clearTimeout(timer);
-                if (sessionStorage.getItem(TOKEN_KEY)) {
+                if (sessionStorage.getItem(TOKEN_KEY) && !choosing) {
                     timer = setTimeout(refresh, REFRESH_MS);
                 }
             });
@@ -4201,6 +5468,12 @@
     });
     $('sign-out').addEventListener('click', () => {
         showSignIn();
+    });
+
+    // The admin page takes the session from the address's fragment, which a server never sees, as this page does after
+    // AuthMedPSU's sign-in; a tab's session storage is its own.
+    $('admin-open').addEventListener('click', () => {
+        window.open(`admin#jwt=${encodeURIComponent(sessionStorage.getItem(TOKEN_KEY) ?? '')}`, '_blank');
     });
     $('notice-close').addEventListener('click', () => say());
     $('today-toggle').addEventListener('click', () => showToday(Boolean($('today').hidden)));

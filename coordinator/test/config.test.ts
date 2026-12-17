@@ -25,7 +25,7 @@ describe('the rooms file', () => {
     const center = (stations: unknown[]) => ({ centers: [ { id: 'center-1', stations } ] });
 
     it('has no center when no file is configured', () => {
-        assert.deepEqual(loadLayout(undefined), { centers: [] });
+        assert.deepEqual(loadLayout(undefined).centers, []);
     });
 
     it('reads the center, with each station\'s stage and lounge', () => {
@@ -35,15 +35,15 @@ describe('the rooms file', () => {
             { id: 'aftercare', lounge: 'lounge-aftercare', stage: 'aftercare' }
         ];
 
-        assert.deepEqual(loadLayout(roomsFile(center(stations))), center(stations.map(({ stage, ...s }) => ({
+        assert.deepEqual(loadLayout(roomsFile(center(stations))).centers, center(stations.map(({ stage, ...s }) => ({
             ...s, stages: [ stage ]
-        }))));
+        }))).centers);
     });
 
     it('reads a station that serves several stages (ADR 0018)', () => {
         const nurse = { id: 'nurse', lounge: 'lounge-nurse', stages: [ 'intake', 'aftercare' ] };
 
-        assert.deepEqual(loadLayout(roomsFile(center([ nurse ]))), center([ nurse ]));
+        assert.deepEqual(loadLayout(roomsFile(center([ nurse ]))).centers, center([ nurse ]).centers);
     });
 
     it('lets two stations serve one stage, as before', () => {
@@ -178,10 +178,22 @@ describe('the settings', () => {
         ...extra
     });
 
-    it('read the rooms file from COORDINATOR_ROOMS_FILE', () => {
+    it('refuse to start while COORDINATOR_ROOMS_FILE is set, saying where the layout is now', () => {
         const file = roomsFile({ centers: [ { id: 'center-1', stations: [] } ] });
 
-        assert.deepEqual(loadConfig(env({ COORDINATOR_ROOMS_FILE: file })).layout, { centers: [ { id: 'center-1', stations: [] } ] });
+        assert.throws(() => loadConfig(env({ COORDINATOR_ROOMS_FILE: file })), /COORDINATOR_ROOMS_FILE.*database.*seedLayoutMain/u);
+    });
+
+    it('start with no rooms file', () => {
+        assert.doesNotThrow(() => loadConfig(env()));
+    });
+
+    it('refuses a bad session length at start-up for a screen with only the hospital issuer\'s way in', () => {
+        const issuerOnly = { COORDINATOR_ISSUER_KEYS: 'kid=key.pem' };
+
+        assert.equal(loadConfig(env(issuerOnly)).sessions?.sessionTtlMs, 12 * 60 * 60 * 1000);
+        assert.throws(() => loadConfig(env({ ...issuerOnly, COORDINATOR_SCREEN_SESSION_HOURS: '0' })), /COORDINATOR_SCREEN_SESSION_HOURS/u);
+        assert.equal(loadConfig(env()).sessions, undefined);
     });
 
     it('turn the video player on with its URL, secret, marker and the base URL of the videos', () => {

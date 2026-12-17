@@ -14,10 +14,12 @@ import {
     type IHisConfig,
     type ITelemedAppointment
 } from '../src/his.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import type { ILayout } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
+
+import { newCoordinatorService } from './serviceOver.ts';
 
 // Every HN and name here is made up.
 
@@ -64,7 +66,7 @@ describe('the service keeps a copy of the day\'s telemed appointments (ADR 0026)
      */
     function service(
             opts: { dayAppointments?: IDayAppointmentSource; layout?: ILayout; } = { dayAppointments: source }) {
-        const made = new CoordinatorService({
+        const made = newCoordinatorService({
             auditKey: 'audit-key',
             dayAppointments: opts.dayAppointments,
             layout: opts.layout ?? LAYOUT,

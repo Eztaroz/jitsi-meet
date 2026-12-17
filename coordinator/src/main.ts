@@ -18,7 +18,15 @@ import { VideoPlayer } from './videoPlayer.ts';
 import { HEARTBEAT_MS, WorkerRegistry } from './workerRegistry.ts';
 import { RecorderBotPool, VideoPlayerPool } from './workers.ts';
 
-const config = loadConfig();
+let config: ReturnType<typeof loadConfig>;
+
+try {
+    config = loadConfig();
+} catch (error) {
+    log.error('refusing to start: the settings are wrong', { reason: (error as Error).message });
+    process.exit(1);
+}
+
 let store: IStore;
 
 try {
@@ -73,7 +81,6 @@ try {
         appointments: config.his && new HisAppointments(config.his),
         auditKey: config.auditKey,
         dayAppointments: config.hisTelemed && new HisDayAppointments(config.hisTelemed),
-        layout: config.layout,
         lostRecorderBots: registry && (claimed => registry.lostRecorderBots(claimed)),
         prosody: new Prosody({ ...config.signingKey, url: config.prosodyUrl }),
         recorderBot: new RecorderBotPool(registry
@@ -129,6 +136,9 @@ const api = createApi({
     survey: issuer && config.roleMarkers.patient && { ...issuer, marker: config.roleMarkers.patient },
     secret: config.apiSecret,
     service,
+
+    // Both ways in to the screen end in a session token naming a role (ADR 0031).
+    sessions: config.sessions && { ...config.sessions, accounts: store },
 
     // Coordinators sign in through AuthMedPSU, if it is set, and only those with an account (ADR 0022).
     sso: config.sso && { ...config.sso, accounts: store },

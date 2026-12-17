@@ -33,6 +33,9 @@ export interface ITelemedState extends ITelemedAppointment {
     /** The id of the clinic whose `hisCodes` have the appointment's clinic code. */
     clinic: string;
 
+    /** The done encounter's card in the done lane, for a `done` appointment that can still be reopened (ADR 0032). */
+    doneCard?: { encounterId: string; };
+
     /** The encounter that serves the appointment, if one does. */
     encounterId?: string;
 
@@ -164,8 +167,11 @@ export function telemedStates(appointments: readonly ITelemedAppointment[],
         if (encounter) {
             const served = { ...where, encounterId: encounter.id };
 
+            // A done encounter can be reopened until midnight, from its card in the screen's done lane (ADR 0032).
+            const reopenable = encounter.stage === DONE && !encounter.unfinished ? { doneCard: { encounterId: encounter.id } } : {};
+
             return [ encounter.stage === DONE
-                ? { ...served, status: 'done' }
+                ? { ...served, ...reopenable, status: 'done' }
                 : { ...served, stage: encounter.stage, status: 'serving' } ];
         }
 

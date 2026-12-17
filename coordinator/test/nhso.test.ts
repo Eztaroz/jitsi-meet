@@ -16,6 +16,8 @@ import { parseRoleMarker } from '../src/rooms.ts';
 import { initialState, step } from '../src/rules.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const SECRET = 'system-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -52,7 +54,7 @@ function make({ dir = mkdtempSync(join(tmpdir(), 'nhso-')), fill, nhso }: {
 
     fill?.(store);
 
-    const service = new CoordinatorService({
+    const service = newCoordinatorService({
         auditKey: 'audit-key',
         layout: { centers: [ { id: 'c1', stations: [ { id: 'intake', lounge: 'lounge-intake', stages: [ 'intake' ] } ] } ] },
         nhso,

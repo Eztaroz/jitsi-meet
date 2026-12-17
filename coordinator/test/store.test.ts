@@ -123,6 +123,28 @@ for (const backend of databases) {
         });
     });
 
+    describe(`who marked an encounter done (${backend.name})`, () => {
+        it('keeps doneBy across a restart, and not once it is reopened', async () => {
+            const open = await fresh();
+            const started = step(initialState(), { at: T0, hn: 'A', type: 'start_encounter' });
+            const id = started.encounter?.id as string;
+            const done = step(started.state, { at: new Date(T0.getTime() + 60_000), encounterId: id, issuer: 'coord-1', stage: 'done', type: 'change_stage' });
+            const store = open();
+
+            store.apply(done.state.encounters.map(encounter => ({ encounter, kind: 'encounter' as const })));
+            store.close();
+            assert.equal(open().load().encounters[0].doneBy, 'coord-1');
+
+            const reopened = step(done.state, { at: new Date(T0.getTime() + 120_000), encounterId: id, type: 'reopen_encounter' });
+            const again = open();
+
+            again.apply(reopened.state.encounters.map(encounter => ({ encounter, kind: 'encounter' as const })));
+            again.close();
+            assert.deepEqual(open().load().encounters, reopened.state.encounters);
+            assert.equal('doneBy' in open().load().encounters[0], false);
+        });
+    });
+
     describe(`the coordinator accounts (${backend.name})`, () => {
         it('keeps who may sign in to the screen, across a restart, and adds each staff id once', async () => {
             const open = await fresh();
@@ -164,12 +186,115 @@ for (const backend of databases) {
             assert.equal(store.coordinatorAccount('12345'), undefined);
         });
 
+        it('keeps the administrator flag across a restart; an account starts without it', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            assert.equal(store.setCoordinatorAdministrator('12345', true), true);
+            assert.equal(store.setCoordinatorAdministrator('99999', true), false);
+            assert.equal(store.coordinatorAccount('00001'), undefined);
+            store.close();
+
+            const again = open();
+
+            assert.deepEqual(again.coordinatorAccount('12345'), { addedAt: T0, administrator: true, staffId: '12345' });
+            again.setCoordinatorAdministrator('12345', false);
+            assert.deepEqual(again.coordinatorAccount('12345'), { addedAt: T0, staffId: '12345' });
+        });
+
         it('keeps the accounts through the retention sweep', async () => {
             const store = (await fresh())();
 
             store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
             store.sweep(new Date(T0.getTime() + 1000 * 24 * 60 * 60 * 1000));
             assert.ok(store.coordinatorAccount('12345'));
+        });
+    });
+
+    describe(`the coordinator roles (${backend.name})`, () => {
+        const ROLE = {
+            acting: { centers: [ 'c1' ], stages: [ 'intake' ] },
+            id: 'nurses',
+            name: 'Intake nurses',
+            viewing: { centers: [ 'c1' ], stages: [ 'waiting', 'intake' ] }
+        };
+
+        it('keeps a role and who holds it across a restart, and takes a holding away at once', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            assert.equal(store.addCoordinatorRole(ROLE), true);
+            assert.equal(store.addCoordinatorRole({ ...ROLE, id: 'other' }), false, 'a name is taken once');
+            assert.equal(store.grantRole('12345', 'nurses'), true);
+            assert.equal(store.grantRole('99999', 'nurses'), false);
+            assert.equal(store.grantRole('12345', 'nothing'), false);
+            store.close();
+
+            const again = open();
+
+            assert.deepEqual(again.coordinatorRole('nurses'), ROLE);
+            assert.deepEqual(again.rolesOf('12345'), [ ROLE ]);
+            assert.deepEqual(again.roleHeldBy('12345', 'nurses'), ROLE);
+            assert.equal(again.revokeRole('12345', 'nurses'), true);
+            assert.equal(again.revokeRole('12345', 'nurses'), false);
+            assert.equal(again.roleHeldBy('12345', 'nurses'), undefined);
+            assert.deepEqual(again.coordinatorRoles(), [ ROLE ]);
+        });
+
+        it('edits a role keeping its holders, lists them, and deletes it with its holdings', async () => {
+            const open = await fresh();
+            const store = open();
+            const edited = { ...ROLE, name: 'Nurses', viewing: { centers: [ 'c1', 'c2' ], stages: [ 'waiting', 'intake' ] } };
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '00042' });
+            store.addCoordinatorRole(ROLE);
+            store.grantRole('12345', 'nurses');
+            store.grantRole('00042', 'nurses');
+            assert.deepEqual(store.roleHolders('nurses'), [ '00042', '12345' ]);
+            assert.equal(store.updateCoordinatorRole(edited), true);
+            assert.equal(store.updateCoordinatorRole({ ...edited, id: 'nothing' }), false);
+            store.close();
+
+            const again = open();
+
+            assert.deepEqual(again.coordinatorRole('nurses'), edited);
+            assert.deepEqual(again.roleHolders('nurses'), [ '00042', '12345' ]);
+            assert.equal(again.removeCoordinatorRole('nurses'), true);
+            assert.equal(again.removeCoordinatorRole('nurses'), false);
+            assert.deepEqual(again.roleHolders('nurses'), []);
+            assert.deepEqual(again.rolesOf('12345'), []);
+            assert.equal(again.roleHeldBy('12345', 'nurses'), undefined);
+        });
+
+        it('drops the holdings of an account that is removed', async () => {
+            const store = (await fresh())();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            store.addCoordinatorRole(ROLE);
+            store.grantRole('12345', 'nurses');
+            store.removeCoordinatorAccount('12345');
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            assert.deepEqual(store.rolesOf('12345'), []);
+        });
+
+        it('runs the access migration once: the role goes to every account, and it is noted', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '00042' });
+            assert.equal(store.accessMigrated(), false);
+            store.migrateAccess(ROLE, T0);
+            store.close();
+
+            const again = open();
+
+            assert.equal(again.accessMigrated(), true);
+            assert.deepEqual(again.rolesOf('12345'), [ ROLE ]);
+            assert.deepEqual(again.rolesOf('00042'), [ ROLE ]);
         });
     });
 

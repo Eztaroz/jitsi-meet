@@ -647,6 +647,55 @@ button.uq-join { min-height: 2.2rem; padding: .15rem .8rem; }
 .queue.collapsed h3 .count { margin: 0; order: -1; }
 .queue.collapsed .stage-name { writing-mode: vertical-rl; }
 
+/* A stage beyond the role's Viewing (ADR 0030): hatched, with a lock, its name and "outside the role", and nothing else. */
+.queue.outside {
+    align-self: stretch;
+    background: repeating-linear-gradient(135deg, transparent 0 .45rem, color-mix(in srgb, var(--line-strong) 55%, transparent) .45rem .55rem);
+    border: 1.5px dashed var(--line-strong);
+    min-height: 14rem;
+}
+.queue.outside h3 { color: var(--faint); flex-direction: column; padding: .65rem 0; }
+.queue.outside h3 .tile, .queue.outside h3 .count, .queue.outside .col-stats, .queue.outside .col-body { display: none; }
+.queue.outside .stage-name { writing-mode: vertical-rl; }
+.outside-note { display: none; }
+.queue.outside .outside-note { align-items: center; color: var(--faint); display: flex; flex-direction: column; font-size: .8rem; gap: .35rem; padding: .35rem 0; }
+.queue.outside .outside-note span { writing-mode: vertical-rl; }
+.outside-note .i { height: 1rem; width: 1rem; }
+
+/* Other stations, clinics and stage rows of the role's outside. */
+.team.outside-station {
+    align-items: center;
+    border: 1.5px dashed var(--line-strong);
+    border-radius: 999px;
+    color: var(--faint);
+    display: inline-flex;
+    gap: .35rem;
+    padding: .2rem .65rem;
+}
+.team.outside-station .i { height: .85rem; width: .85rem; }
+#clinic-filter button.outside { color: var(--faint); cursor: not-allowed; text-decoration: line-through; }
+.hbar.locked { color: var(--faint); }
+.hbar.locked .hbar-track { background: repeating-linear-gradient(135deg, transparent 0 .35rem, color-mix(in srgb, var(--line-strong) 55%, transparent) .35rem .45rem); }
+.hbar.locked .hbar-value .i { height: .9rem; width: .9rem; }
+.step.outside .step-pick { border-style: dashed; color: var(--faint); }
+.outside-stations { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; }
+
+/* A control the role may not use (Acting): in place, greyed, with a lock; pressing it says what the role lacks. */
+.locked { cursor: not-allowed; filter: grayscale(1); opacity: .55; }
+.locked::after {
+    background:
+        linear-gradient(currentColor, currentColor) 0 100% / 100% 58% no-repeat,
+        radial-gradient(circle at 50% 100%, transparent 0 .16em, currentColor .17em .27em, transparent .28em) 0 0 / 100% 50% no-repeat;
+    content: "";
+    display: inline-block;
+    height: .9em;
+    margin-inline-start: .4em;
+    vertical-align: -.1em;
+    width: .7em;
+}
+.lane-acting { color: var(--faint); font-size: .7rem; font-weight: 500; white-space: nowrap; }
+.queue.outside .lane-acting, .lane-acting[hidden] { display: none; }
+
 .doctor-group, .group-body { display: flex; flex-direction: column; gap: .6rem; }
 .doctor-group h4 { align-items: center; color: var(--muted); display: flex; font-size: .88rem; font-weight: 600; gap: .4rem; }
 .doctor-group h4 span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -757,7 +806,7 @@ button.sheet-hn { font-size: 1.6rem; font-weight: 700; line-height: 1.3; }
 .sheet-alert { align-items: flex-start; border-radius: var(--radius-sm); display: flex; font-size: .92rem; font-weight: 600; gap: .5rem; padding: .5rem .75rem; }
 .sheet-alert .i { flex: none; height: 1.1rem; margin-top: .15rem; width: 1.1rem; }
 .sheet-alert[data-kind='unrecorded'] { background: var(--danger-soft); color: var(--danger); }
-.sheet-alert[data-kind='not-in-room'] { background: var(--warn-soft); color: var(--warn); }
+.sheet-alert[data-kind='not-in-room'], .sheet-alert[data-kind='locked'] { background: var(--warn-soft); color: var(--warn); }
 
 /* The wait against the limit, in the tier's colour; the words carry the same news. */
 .meter {
@@ -885,6 +934,23 @@ button.step-pick:hover { background: var(--surface-2); }
 }
 .sheet-foot button { min-height: 3rem; }
 .sheet-foot .stage-go { flex: 1; min-width: 0; white-space: normal; }
+
+/* The done lane (ADR 0032): the day's done encounters, which can be reopened. */
+.queue[data-stage='done'] { --tone: var(--ok); --tone-soft: var(--ok-soft); }
+.queue[data-stage='done']:not(.collapsed) { background: color-mix(in srgb, var(--ok-soft) 45%, var(--lane)); }
+button.lane-fold { background: transparent; border: 0; color: inherit; cursor: pointer; font: inherit; font-weight: 600; min-height: 0; padding: 0; text-align: left; }
+.queue.collapsed button.lane-fold:not([title='']) { cursor: pointer; }
+.done-card[data-selected='true'] { box-shadow: 0 0 0 2px var(--accent), 0 8px 20px -8px rgb(11 79 179 / 35%); }
+.done-card .card-line { gap: .5rem; }
+.done-card .done-time { color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; margin-left: auto; }
+.done-meta { color: var(--muted); display: flex; flex-wrap: wrap; font-size: .82rem; gap: .2rem .6rem; margin-top: .3rem; }
+.done-meta .badge.clinic { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.sheet-alert[data-kind='info'] { background: var(--surface-2); color: var(--text); }
+.sheet-alert button.goto-card { color: inherit; padding: 0; text-decoration: underline; }
+.reopen-confirm { background: var(--accent-soft); border-radius: var(--radius-sm); display: grid; flex: 1; gap: .5rem; padding: .55rem .7rem; }
+.reopen-confirm p { font-size: .92rem; font-weight: 600; margin: 0; }
+.reopen-confirm div { display: flex; gap: .5rem; }
+.reopen-confirm .reopen-yes { flex: 1; }
 
 /* Rooms */
 .toolbar { align-items: center; display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
@@ -1118,7 +1184,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .badge.nhso-unavailable { background: var(--danger-soft); color: var(--danger); }
 .badge.nhso-bypassed { background: var(--lounge-soft); color: var(--lounge); }
 
-#problem, #signin-error {
+#problem, #signin-error, #picker-message {
     background: var(--danger-soft);
     border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
     border-radius: var(--radius-sm);
@@ -1155,8 +1221,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 #notice-close { min-height: 32px; padding: 4px 8px; }
 
 /* Sign-in */
-#signin { display: grid; margin: 0 auto; max-width: 480px; padding-top: 10vh; }
-#signin .panel { box-shadow: var(--shadow-lg); padding: 32px 28px 28px; }
+#signin, #role-picker, #no-access { display: grid; margin: 0 auto; max-width: 480px; padding-top: 10vh; }
+#signin .panel, #role-picker .panel, #no-access .panel { box-shadow: var(--shadow-lg); padding: 32px 28px 28px; }
 .signin-mark {
     background: var(--accent-soft);
     border-radius: 14px;
@@ -1168,7 +1234,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     width: 48px;
 }
 .signin-mark .i { height: 24px; width: 24px; }
-#signin h2 { font-size: 1.3rem; margin-bottom: 16px; }
+#signin h2, #role-picker h2, #no-access h2 { font-size: 1.3rem; margin-bottom: 16px; }
 .hint { color: var(--muted); font-size: .88rem; margin: 0 0 20px; }
 /* A link, because it leaves for AuthMedPSU's page; it looks like the primary button. */
 .signin-button {
@@ -1255,3 +1321,56 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     .live-dot, .badge.moving::before, .badge.rec::before, #notice { animation: none !important; }
     button, .room, .ticket, .meter-fill { transition: none; }
 }
+
+/* Roles (ADR 0030): the picker after sign-in, the header's chip that switches the role, and the page with no role. */
+.role-list { display: grid; gap: 8px; margin-bottom: 20px; }
+.role-list button, .role-pop button[data-role] {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    display: grid;
+    gap: 2px;
+    justify-items: start;
+    padding: 10px 14px;
+    text-align: left;
+    white-space: normal;
+}
+.role-list button:hover, .role-pop button[data-role]:hover { background: var(--surface-2); }
+.role-list button:focus-visible, .role-pop button[data-role]:focus-visible { box-shadow: var(--ring); outline: 0; }
+.role-desc { color: var(--muted); font-size: .8rem; font-weight: 500; }
+#no-access .signin-button { margin-bottom: 12px; width: 100%; }
+#picker-sign-out, #no-access-sign-out { width: 100%; }
+.role { position: relative; }
+.role-chip {
+    align-items: center;
+    background: var(--accent-soft);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--accent);
+    display: inline-flex;
+    font-weight: 700;
+    gap: .4rem;
+    max-width: 18rem;
+    padding: .2rem .8rem;
+}
+.role-chip .i { flex: none; height: 1rem; width: 1rem; }
+#role-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-pop {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-lg);
+    display: grid;
+    gap: 2px;
+    padding: .4rem;
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    width: 22rem;
+    z-index: 40;
+}
+.role-pop[hidden] { display: none; }
+#role-pop-list { display: grid; gap: 4px; }
+.role-pop button[data-role] { border-color: transparent; }
+.role-pop button[aria-current='true'] { background: var(--accent-soft); }
+.role-title { color: var(--muted); font-size: .8rem; font-weight: 700; padding: .2rem .7rem; }

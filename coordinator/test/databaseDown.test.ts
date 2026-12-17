@@ -16,6 +16,8 @@ import { parseRoleMarker } from '../src/rooms.ts';
 import type { StoreChange } from '../src/stateChanges.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const SECRET = 'system-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -74,7 +76,7 @@ describe('the API while the database cannot be written', () => {
         moved = [];
         recorded = [];
         store = new FlakyStore(mkdtempSync(join(tmpdir(), 'down-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: { centers: [] },
             prosody: {

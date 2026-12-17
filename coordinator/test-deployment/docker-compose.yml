@@ -109,6 +109,20 @@ services:
             VIDEO_PLAYER_BUILD: ${BUILD:-test-deployment}
             NODE_TLS_REJECT_UNAUTHORIZED: '0'
 
+    # Seeds the layout from rooms.json into the coordinator's database, once (ADR 0029): a second run finds a layout and
+    # leaves it as it is (exit status 3). To seed a changed rooms.json, start from an empty volume: `docker compose down -v`.
+    coordinator-seed:
+        image: coordinator:local
+        build: ../../coordinator
+        restart: 'no'
+        volumes:
+            - coordinator-data:/var/lib/coordinator
+            - ../../coordinator/test-deployment/rooms.json:/etc/coordinator/rooms.json:ro
+        entrypoint:
+            - sh
+            - -c
+            - 'node --disable-warning=ExperimentalWarning src/seedLayoutMain.ts /etc/coordinator/rooms.json; code=$$?; [ $$code -eq 0 ] || [ $$code -eq 3 ]'
+
     coordinator:
         image: coordinator:local
         build: ../../coordinator
@@ -123,7 +137,6 @@ services:
         volumes:
             - coordinator-data:/var/lib/coordinator
             - ../../coordinator/test-deployment/keys/private.pem:/run/keys/private.pem:ro
-            - ../../coordinator/test-deployment/rooms.json:/etc/coordinator/rooms.json:ro
             # The hospital issuer's public keys, which sign the coordinators in to the screen.
             - ../../recorder-bot/test-deployment/jwt/asap:/etc/coordinator/issuer-keys:ro
             # The workers' ids and secrets, read again whenever the file changes: edit it in place, no restart.
@@ -137,7 +150,6 @@ services:
             COORDINATOR_RETENTION_SWEEP_SECONDS: 2
             COORDINATOR_PROSODY_URL: http://prosody:5280
             COORDINATOR_ISSUER_KEYS: /etc/coordinator/issuer-keys
-            COORDINATOR_ROOMS_FILE: /etc/coordinator/rooms.json
             # The workers send heartbeats; the coordinator service hands them work (ADR 0014).
             COORDINATOR_WORKER_SECRETS_FILE: /etc/coordinator/workers.json
             COORDINATOR_SIGNING_KEY_FILE: /run/keys/private.pem
@@ -147,10 +159,16 @@ services:
             COORDINATOR_VIDEO_BASE_URL: https://localhost:8443/
             COORDINATOR_VIDEO_PLAYER_MARKER: user.hospital_role=video_player
         depends_on:
-            - recorder-bot
-            - recorder-bot-2
-            - video-player
-            - prosody
+            coordinator-seed:
+                condition: service_completed_successfully
+            recorder-bot:
+                condition: service_started
+            recorder-bot-2:
+                condition: service_started
+            video-player:
+                condition: service_started
+            prosody:
+                condition: service_started
 
 volumes:
     coordinator-data:

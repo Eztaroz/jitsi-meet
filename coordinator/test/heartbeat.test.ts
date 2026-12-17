@@ -10,11 +10,14 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { createApi } from '../src/api.ts';
 import { loadWorkerSecrets } from '../src/config.ts';
 import { CoordinatorService } from '../src/coordinatorService.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 import { LOST_AFTER_MS, WorkerRegistry } from '../src/workerRegistry.ts';
 import { RecorderBotPool, VideoPlayerPool } from '../src/workers.ts';
+
+import { newCoordinatorService } from './serviceOver.ts';
 
 const SECRET = 'system-secret';
 const PIPELINE = 'pipeline-secret';
@@ -141,7 +144,7 @@ describe('workers send heartbeats to the coordinator service', () => {
 
         const registry = new WorkerRegistry({ file: secretsFile, now: () => clock });
 
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,

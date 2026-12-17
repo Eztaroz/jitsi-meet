@@ -37,6 +37,12 @@ export interface ICoordinatorAuth {
 
 /** Who signed in. */
 export interface ICoordinator {
+
+    /** Set only when the account administers, and only for a session of AuthMedPSU's sign-in (ADR 0030). */
+    administrator?: boolean;
+
+    /** When the token expires, in seconds since the epoch, if it says. */
+    expiresAt?: number;
     id: string;
     name?: string;
 }
@@ -110,7 +116,7 @@ function decode(part: string): Record<string, unknown> {
  * @throws {SignInError} When the token does not sign a coordinator in.
  */
 export function verifyCoordinator(token: string, auth: ICoordinatorAuth, now = new Date()): Promise<ICoordinator> {
-    return verifyMarked(token, auth, 'not_a_coordinator', now);
+    return verifyMarked(token, auth, 'not_a_coordinator', now, true);
 }
 
 /**
@@ -147,10 +153,11 @@ export function verifyStaff(token: string, auth: ICoordinatorAuth, now = new Dat
  * @param {ICoordinatorAuth} auth - What it has to be, with the marker of the role.
  * @param {string} unmarked - The code of the refusal when the token does not carry the marker.
  * @param {Date} now - When.
+ * @param {boolean} withExpiry - Whether to say when the token expires: a coordinator's is traded for a session that ends then.
  * @returns {Promise<ICoordinator>}
  * @throws {SignInError} When it is not such a token.
  */
-async function verifyMarked(token: string, auth: ICoordinatorAuth, unmarked: string, now: Date): Promise<ICoordinator> {
+async function verifyMarked(token: string, auth: ICoordinatorAuth, unmarked: string, now: Date, withExpiry = false): Promise<ICoordinator> {
     const parts = token.split('.');
 
     if (parts.length !== 3) {
@@ -203,5 +210,9 @@ async function verifyMarked(token: string, auth: ICoordinatorAuth, unmarked: str
         throw new SignInError('no_identity');
     }
 
-    return { id: user.id, name: typeof user.name === 'string' ? user.name : undefined };
+    return {
+        ...withExpiry && typeof claims.exp === 'number' ? { expiresAt: claims.exp } : {},
+        id: user.id,
+        name: typeof user.name === 'string' ? user.name : undefined
+    };
 }

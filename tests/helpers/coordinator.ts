@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 
 import type { Participant } from './Participant';
 import { config } from './TestsConfig';
@@ -313,6 +314,15 @@ export function screenUrl(): string {
 }
 
 /**
+ * The address of the admin page.
+ *
+ * @returns {string}
+ */
+export function adminUrl(): string {
+    return `${config.coordinator.apiUrl}/admin`;
+}
+
+/**
  * Shows one of the screen's two views to a coordinator who has signed in: what the other holds cannot be seen or used.
  *
  * @param {Participant} screen - The browser the screen is open in.
@@ -355,19 +365,20 @@ export async function clickInPanel(screen: Participant, selector: string): Promi
 
 /** An audit entry as the API reports it. */
 export interface IAuditEntry {
-    action?: 'choose' | 'play' | 'stop';
+    action?: 'choose' | 'play' | 'stop' | 'switch';
     at: string;
     destination?: string;
     doctor?: string;
     encounterId?: string;
     from?: string;
     issuer: string;
-    kind: 'call_next' | 'consultation_unrecorded' | 'doctor' | 'move' | 'questionnaire_sent' | 'stage' | 'video';
+    kind: 'call_next' | 'consultation_unrecorded' | 'doctor' | 'move' | 'questionnaire_sent' | 'reopen' | 'role' | 'stage' | 'video';
     outcome: string;
     participantId?: string;
     previousDoctor?: string;
     questionnaire?: string;
     reason?: string;
+    role?: string;
     source?: string;
     to?: string;
     video?: string;
@@ -474,4 +485,150 @@ export async function withServiceLog<T>(step: () => Promise<T>): Promise<T> {
         throw new Error(`${message}\nFailed after ${Date.now() - since.getTime()} ms. Service log since the step began:\n${logs}`,
             { cause: error });
     }
+}
+
+/**
+ * Runs the accounts command line in the coordinator service's container, as an operator would on the host (ADR 0030).
+ *
+ * @param {string[]} args - The command and its arguments, as `add 12345 Name`.
+ * @returns {string} What it printed.
+ */
+export function accountsCommand(...args: string[]): string {
+    return execFileSync('docker', [ 'exec', config.coordinator.container ?? '', 'node', '--disable-warning=ExperimentalWarning',
+        'src/coordinatorAccountsMain.ts', ...args ], { encoding: 'utf8', stdio: 'pipe' });
+}
+
+/**
+ * Runs a few lines of code against the service's own database, in its container: the admin page that grants roles is
+ * its own spec's business, and the access migration only covers the accounts that exist at a release.
+ *
+ * @param {string} body - The code. It has `store`, and the settings it is given as `process.env`.
+ * @param {Record<string, string>} env - The settings.
+ * @returns {void}
+ */
+function inStore(body: string, env: Record<string, string>): void {
+    const script = `
+        import { mariaDbConfig } from './src/config.ts';
+        import { buildLayout } from './src/layout.ts';
+        import { layoutOfStored } from './src/layoutStorage.ts';
+        import { MariaDbStore } from './src/mariadbStore.ts';
+        import { allCentersAndStages } from './src/roles.ts';
+        import { Store } from './src/store.ts';
+
+        const store = process.env.COORDINATOR_MARIADB_HOST?.trim()
+            ? new MariaDbStore(mariaDbConfig(process.env))
+            : new Store(process.env.COORDINATOR_DATA_DIR?.trim() || '/var/lib/coordinator');
+
+        try {
+            ${body}
+        } finally {
+            store.close();
+        }`;
+
+    execFileSync('docker', [ 'exec', ...Object.entries(env).flatMap(([ key, value ]) => [ '-e', `${key}=${value}` ]),
+        config.coordinator.container ?? '', 'node', '--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script ],
+    { stdio: 'pipe' });
+}
+
+/**
+ * Makes an account a coordinator account with one role, `All centers and stages` (the access migration's role), straight
+ * in the service's database. An account that exists, and a role it holds, are left as they are.
+ *
+ * @param {string} id - The staff id, which the coordinator's token carries as `context.user.id`.
+ * @param {string} [name] - The name to keep with the account.
+ * @returns {string} The staff id, so that a token's claims can be written around the call.
+ */
+export function coordinatorWithRole(id: string, name?: string): string {
+    inStore(`
+            const role = allCentersAndStages(buildLayout(layoutOfStored(store.layout())));
+
+            store.addCoordinatorAccount({ addedAt: new Date(), name: process.env.STAFF_NAME || undefined, staffId: process.env.STAFF_ID });
+            store.addCoordinatorRole(role);
+            store.grantRole(process.env.STAFF_ID, role.id);`, { STAFF_ID: id, STAFF_NAME: name ?? '' });
+
+    return id;
+}
+
+/**
+ * Gives an account one more role, made if it is not there, that covers what the layout does now.
+ *
+ * @param {string} id - The staff id.
+ * @param {string} roleName - The role's name.
+ * @returns {void}
+ */
+export function giveRole(id: string, roleName: string): void {
+    inStore(`
+            const everything = allCentersAndStages(buildLayout(layoutOfStored(store.layout())));
+            const role = { ...everything, id: process.env.ROLE_NAME, name: process.env.ROLE_NAME };
+
+            store.addCoordinatorRole(role);
+            store.grantRole(process.env.STAFF_ID, role.id);`, { ROLE_NAME: roleName, STAFF_ID: id });
+}
+
+/**
+ * Takes a role from an account, at once.
+ *
+ * @param {string} id - The staff id.
+ * @param {string} roleId - The role's id, which is its name for a role `giveRole` made.
+ * @returns {void}
+ */
+export function withdrawRole(id: string, roleId: string): void {
+    inStore('store.revokeRole(process.env.STAFF_ID, process.env.ROLE_ID);', { ROLE_ID: roleId, STAFF_ID: id });
+}
+
+/**
+ * Makes an account a coordinator account whose one role covers every center of the layout but only some stages, in
+ * Viewing and Acting both, straight in the service's database: what lies in the other stages is outside the role.
+ *
+ * @param {string} id - The staff id, which the coordinator's token carries as `context.user.id`.
+ * @param {string} roleId - The role's id and name.
+ * @param {string[]} stages - The stage ids the role views, and acts on unless `acting` says otherwise.
+ * @param {string[]} [acting] - The stage ids it acts on, within those it views; none for a role that only views.
+ * @returns {string} The staff id, so that a token's claims can be written around the call.
+ */
+export function coordinatorWithStages(id: string, roleId: string, stages: string[], acting: string[] = stages): string {
+    inStore(`
+            const everything = allCentersAndStages(buildLayout(layoutOfStored(store.layout())));
+            const shown = process.env.STAGES.split(',');
+            const role = {
+                acting: { centers: everything.acting.centers, stages: process.env.ACTING ? process.env.ACTING.split(',') : [] },
+                id: process.env.ROLE_ID,
+                name: process.env.ROLE_ID,
+                viewing: { centers: everything.viewing.centers, stages: shown }
+            };
+
+            store.addCoordinatorAccount({ addedAt: new Date(), staffId: process.env.STAFF_ID });
+            store.addCoordinatorRole(role);
+            store.grantRole(process.env.STAFF_ID, role.id);`, { ACTING: acting.join(','), ROLE_ID: roleId, STAFF_ID: id, STAGES: stages.join(',') });
+
+    return id;
+}
+
+/**
+ * Tells whether the service offers the sign-in through AuthMedPSU: the admin page opens to its sessions alone.
+ *
+ * @returns {Promise<boolean>}
+ */
+export async function offersSso(): Promise<boolean> {
+    return (await (await callCoordinator('/screen/sign-in', {}, '')).json() as { sso?: boolean; }).sso === true;
+}
+
+/**
+ * Returns a session token such as the service gives a coordinator who signed in through AuthMedPSU, signed with the
+ * service's session key: `COORDINATOR_SCREEN_SESSION_KEY`, or the key derived from the API secret.
+ *
+ * @param {string} id - The staff id.
+ * @param {string} name - The name.
+ * @returns {string}
+ */
+export function sessionTokenOf(id: string, name: string): string {
+    const key = config.coordinator.sessionKey
+        ?? createHmac('sha256', config.coordinator.apiSecret ?? '').update('coordinator screen session')
+            .digest();
+    const seconds = Math.floor(Date.now() / 1000);
+    const input = `${Buffer.from(JSON.stringify({ alg: 'HS256', kid: 'coordinator-screen-session', typ: 'JWT' })).toString('base64url')}.${
+        Buffer.from(JSON.stringify({ exp: seconds + 3600, iat: seconds, name, sub: id })).toString('base64url')}`;
+
+    return `${input}.${createHmac('sha256', key).update(input)
+        .digest('base64url')}`;
 }

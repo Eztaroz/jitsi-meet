@@ -15,6 +15,8 @@ export type RefusalReply = [ number, string ];
 export const STAGE_REFUSALS: Record<NonNullable<IStaffStageResult['refused'] | IStep['refused']>, RefusalReply> = {
     'done_is_not_for_staff': [ 403, 'staff cannot close an encounter' ],
     'encounter_closed': [ 409, 'the encounter is done' ],
+    'hn_has_open_encounter': [ 409, 'the patient has another open encounter' ],
+    'not_done': [ 409, 'the encounter is not done' ],
     'not_in_patients_room': [ 403, 'staff can only do this from the patient\'s own room' ],
     'stage_not_in_pathway': [ 400, 'the stage is not in the encounter\'s pathway' ],
     'unknown_center': [ 400, 'center is not a configured center' ],
