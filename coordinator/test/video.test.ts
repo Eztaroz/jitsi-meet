@@ -14,6 +14,8 @@ import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 import { type IVideoPlayer, VideoPlayerUnavailableError } from '../src/videoPlayer.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const T0 = new Date('2030-01-01T08:00:00Z');
 const APIS: ('Date' | 'setInterval' | 'setTimeout')[] = [ 'Date', 'setInterval', 'setTimeout' ];
 const { privateKey } = generateKeyPairSync('rsa', {
@@ -95,7 +97,7 @@ describe('waiting videos, through the coordinator service', () => {
         playing = [];
         unavailable = undefined;
         store = new Store(mkdtempSync(join(tmpdir(), 'video-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: LAYOUT,
             prosody: { rooms: async () => ({ rooms }) } as unknown as Prosody,

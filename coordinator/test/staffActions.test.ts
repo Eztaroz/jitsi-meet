@@ -11,6 +11,8 @@ import type { RecorderBot } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
@@ -32,7 +34,7 @@ describe('staff change a stage, through the coordinator service', () => {
         rooms = [];
         sent = [];
         store = new Store(mkdtempSync(join(tmpdir(), 'staff-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: {
                 centers: [ { id: 'c1', stations: [ { id: 'intake', lounge: 'lounge-intake', stages: [ 'intake' ] } ] } ],

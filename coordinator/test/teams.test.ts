@@ -12,6 +12,8 @@ import type { RecorderBot } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
@@ -35,7 +37,7 @@ describe('stations as teams, through the coordinator service', () => {
     beforeEach(() => {
         rooms = [];
         store = new Store(mkdtempSync(join(tmpdir(), 'teams-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: {
                 centers: [ {

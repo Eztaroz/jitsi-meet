@@ -17,6 +17,8 @@ import { parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const pair = () => generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
@@ -61,7 +63,7 @@ describe('the names of the layout, through the coordinator screen\'s state', () 
      */
     async function open(layout: ILayoutSource): Promise<void> {
         store = new Store(mkdtempSync(join(tmpdir(), 'layout-names-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }), sendMove: async () => undefined } as unknown as Prosody,

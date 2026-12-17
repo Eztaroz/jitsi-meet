@@ -17,6 +17,8 @@ import { Store } from '../src/store.ts';
 import { LOST_AFTER_MS, WorkerRegistry } from '../src/workerRegistry.ts';
 import { RecorderBotPool, VideoPlayerPool } from '../src/workers.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const SECRET = 'system-secret';
 const PIPELINE = 'pipeline-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
@@ -142,7 +144,7 @@ describe('workers send heartbeats to the coordinator service', () => {
 
         const registry = new WorkerRegistry({ file: secretsFile, now: () => clock });
 
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,

@@ -149,6 +149,27 @@ export const MIGRATIONS: IMigration[] = [
             // Existing accounts are not administrators.
             'ALTER TABLE coordinator_accounts ADD COLUMN administrator TINYINT NOT NULL DEFAULT 0'
         ]
+    },
+    {
+        id: 8,
+        name: 'the layout: its parts, removed ones kept, and its version (ADR 0029)',
+        statements: [
+            `CREATE TABLE layout_parts (
+                kind VARCHAR(32) NOT NULL,
+                scope VARCHAR(255) NOT NULL,
+                id VARCHAR(255) NOT NULL,
+                position INT NOT NULL,
+                name VARCHAR(255) NULL,
+                data LONGTEXT NOT NULL,
+                removed_at VARCHAR(30) NULL,
+                removed_by VARCHAR(255) NULL,
+                PRIMARY KEY (kind, scope, id)
+            ) ${TABLE}`,
+            `CREATE TABLE layout_version (
+                id INT NOT NULL PRIMARY KEY,
+                version INT NOT NULL
+            ) ${TABLE}`
+        ]
     }
 ];
 

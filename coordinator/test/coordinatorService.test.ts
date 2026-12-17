@@ -13,6 +13,8 @@ import { parseRoleMarker } from '../src/rooms.ts';
 import { ARRIVAL_WAIT_MS, COUNTDOWN_MS } from '../src/rules.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const T0 = new Date('2030-01-01T08:00:00Z');
 const APIS: MockTimersOptions['apis'] = [ 'Date', 'setInterval', 'setTimeout' ];
 const { privateKey } = generateKeyPairSync('rsa', {
@@ -68,7 +70,7 @@ describe('the coordinator service', () => {
      * @returns {CoordinatorService}
      */
     function makeService(): CoordinatorService {
-        return new CoordinatorService({
+        return newCoordinatorService({
             auditKey: 'audit-key',
             layout: { centers: [ { id: 'center-1', stations: [ { id: 'intake', lounge: 'lounge-intake', stages: [ 'intake' ] } ] } ] },
             prosody: {

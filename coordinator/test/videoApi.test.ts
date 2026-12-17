@@ -16,6 +16,8 @@ import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 import type { IVideoPlayer } from '../src/videoPlayer.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const SECRET = 'system-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -54,7 +56,7 @@ describe('the API for waiting videos', () => {
 
     before(() => {
         store = new Store(mkdtempSync(join(tmpdir(), 'video-api-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,

@@ -25,7 +25,7 @@ export interface IAuditEntry {
      * For a video entry, what was asked: `play`, `stop` or `choose` (the video of a stage). For an NHSO bypass day,
      * `declare` or `cancel` (ADR 0020).
      */
-    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'declare' | 'play' | 'remove' | 'stop' | 'unadmin';
+    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'declare' | 'play' | 'remove' | 'seed' | 'stop' | 'unadmin';
 
     /** For a change of an account, what it was afterwards; null when it no longer exists. */
     after?: IAccountSnapshot | null;
@@ -52,7 +52,7 @@ export interface IAuditEntry {
 
     /** `system` for the hospital's system, or a coordinator's verified identity id. */
     issuer: string;
-    kind: 'account' | 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
+    kind: 'account' | 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'layout' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
         | 'questionnaire_sent' | 'stage' | 'survey_export' | 'video';
 
     /** For an export of the NHSO bypass days, its last day, as `YYYY-MM-DD`. */
@@ -81,6 +81,9 @@ export interface IAuditEntry {
 
     /** For a video entry, the video's id in the catalogue. */
     video?: string;
+
+    /** For a change of the layout, the version it was saved as. */
+    version?: number;
 }
 
 /**
@@ -265,4 +268,18 @@ export function accountEntry({ action, after, at, before, issuer, target }: {
     target: string;
 }): IAuditEntry {
     return { action, after, at, before, issuer, kind: 'account', outcome: 'ok', target };
+}
+
+/**
+ * The entry of the layout being seeded from the rooms file, once, by the command line (ADR 0029). `count` is how many
+ * parts the layout has, and `version` the version it was saved as.
+ *
+ * @param {Object} options - Options.
+ * @returns {IAuditEntry}
+ */
+export function layoutSeededEntry({ at, count, version }: { at: Date; count: number; version: number; }): IAuditEntry {
+    return {
+        action: 'seed', at, count, issuer: COMMAND_LINE, kind: 'layout', outcome: 'ok', reason: 'seeded from the rooms file',
+        version
+    };
 }

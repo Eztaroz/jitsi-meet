@@ -53,6 +53,14 @@ export type LayoutRule =
     | 'unknown_default_video'
     | 'unknown_pathway';
 
+/** One stage id the sources name two ways: the first name wins. */
+export interface IStageNameClash {
+    ignored: string;
+    kept: string;
+    stage: string;
+    where: string;
+}
+
 export interface ILayoutRefusal {
 
     /** The reason, in the words the rooms file's error uses. */
@@ -66,9 +74,10 @@ export interface ILayoutRefusal {
  * first wins and the clash is logged.
  *
  * @param {ILayoutSource} source - The rooms file's content, or a layout.
+ * @param {IStageNameClash[]} [clashes] - Where to add each clash of names, besides logging it.
  * @returns {ILayout}
  */
-export function buildLayout(source: ILayoutSource): ILayout {
+export function buildLayout(source: ILayoutSource, clashes?: IStageNameClash[]): ILayout {
     const catalog = new Map<string, string>();
     const offer = (id: string, name: string, where: string) => {
         const kept = catalog.get(id);
@@ -77,6 +86,7 @@ export function buildLayout(source: ILayoutSource): ILayout {
             catalog.set(id, name);
         } else if (kept !== name) {
             log.warn('a stage id has two names: the first is kept', { ignored: name, kept, stage: id, where });
+            clashes?.push({ ignored: name, kept, stage: id, where });
         }
     };
 

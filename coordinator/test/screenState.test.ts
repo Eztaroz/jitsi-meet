@@ -20,6 +20,8 @@ import { createScreenRoutes } from '../src/screenRoutes.ts';
 import { sessionKeyFrom, signSession } from '../src/screenSession.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const pair = () => generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
@@ -136,7 +138,7 @@ describe('the state of the coordinator screen', () => {
         prosodyRooms = patients.map(patientIn);
 
         store = new Store(dir);
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             appointments,
             auditKey: 'audit-key',
             dayAppointments,

@@ -178,10 +178,14 @@ describe('the settings', () => {
         ...extra
     });
 
-    it('read the rooms file from COORDINATOR_ROOMS_FILE', () => {
+    it('refuse to start while COORDINATOR_ROOMS_FILE is set, saying where the layout is now', () => {
         const file = roomsFile({ centers: [ { id: 'center-1', stations: [] } ] });
 
-        assert.deepEqual(loadConfig(env({ COORDINATOR_ROOMS_FILE: file })).layout.centers, [ { id: 'center-1', stations: [] } ]);
+        assert.throws(() => loadConfig(env({ COORDINATOR_ROOMS_FILE: file })), /COORDINATOR_ROOMS_FILE.*database.*seedLayoutMain/u);
+    });
+
+    it('start with no rooms file', () => {
+        assert.doesNotThrow(() => loadConfig(env()));
     });
 
     it('turn the video player on with its URL, secret, marker and the base URL of the videos', () => {

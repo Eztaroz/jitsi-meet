@@ -16,6 +16,8 @@ import { RecorderBotUnavailableError } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 import { VideoPlayerUnavailableError } from '../src/videoPlayer.ts';
+
+import { newCoordinatorService } from './serviceOver.ts';
 import {
     type IRecorderBotWorker,
     type IVideoPlayerWorker,
@@ -139,7 +141,7 @@ describe('the coordinator service hands consultations and waiting videos to a li
         players = [ fakeVideoPlayer('vp-1', 2), fakeVideoPlayer('vp-2', 2) ];
         recorderPool = new RecorderBotPool(bots.map(b => b.worker));
         store = new Store(mkdtempSync(join(tmpdir(), 'workers-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,
