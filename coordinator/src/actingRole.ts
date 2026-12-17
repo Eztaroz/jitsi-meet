@@ -25,3 +25,14 @@ export function inRole<T>(role: string, task: () => Promise<T>): Promise<T> {
 export function currentRole(): string | undefined {
     return acting.getStore()?.role;
 }
+
+/**
+ * Runs a task outside any role. A timer made inside a request would otherwise keep that request's role for every tick,
+ * and stamp it on what the service later does on its own or for someone else.
+ *
+ * @param {Function} task - The task.
+ * @returns {T}
+ */
+export function outsideRole<T>(task: () => T): T {
+    return acting.exit(task);
+}
