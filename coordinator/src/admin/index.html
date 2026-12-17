@@ -173,10 +173,17 @@
             </div>
             <p id="layout-error" class="form-error" role="alert" hidden></p>
             <p id="layout-ok" class="form-ok" role="status" hidden></p>
-            <div id="layout-grid" class="layout-grid" hidden>
+            <nav id="layout-subtabs" class="subtabs" aria-label="ส่วนของผัง">
+                <button type="button" data-sub="centers" aria-current="true">ศูนย์ คลินิก สถานี</button>
+                <button type="button" data-sub="questionnaires" aria-current="false">แบบสอบถาม</button>
+                <button type="button" data-sub="videos" aria-current="false">วิดีโอรอ</button>
+            </nav>
+            <div id="layout-grid" class="layout-grid" data-sub-panel="centers" hidden>
                 <nav id="layout-centers" aria-label="ศูนย์"></nav>
                 <div id="layout-center"></div>
             </div>
+            <div id="layout-questionnaires" class="layout-parts" data-sub-panel="questionnaires"></div>
+            <div id="layout-videos" class="layout-parts" data-sub-panel="videos"></div>
             <div id="layout-foot" class="draftbar" hidden>
                 <span id="layout-count"></span>
                 <span id="layout-version" class="muted"></span>
