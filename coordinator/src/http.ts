@@ -40,13 +40,14 @@ const BODIES = new WeakMap<IncomingMessage, Promise<unknown>>();
  * Reads a JSON request body. Asked again of the same request, it answers (or refuses) as it did the first time.
  *
  * @param {IncomingMessage} req - The request.
+ * @param {number} [maxBytes] - How large a body is read.
  * @returns {Promise<unknown>}
  */
-export function readJson(req: IncomingMessage): Promise<unknown> {
+export function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
     let body = BODIES.get(req);
 
     if (!body) {
-        body = readBody(req);
+        body = readBody(req, maxBytes);
         BODIES.set(req, body);
     }
 
@@ -57,15 +58,16 @@ export function readJson(req: IncomingMessage): Promise<unknown> {
  * Reads a JSON request body off the request's stream.
  *
  * @param {IncomingMessage} req - The request.
+ * @param {number} maxBytes - How large a body is read.
  * @returns {Promise<unknown>}
  */
-async function readBody(req: IncomingMessage): Promise<unknown> {
+async function readBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
     const chunks: Buffer[] = [];
     let size = 0;
 
     for await (const chunk of req) {
         size += chunk.length;
-        if (size > MAX_BODY_BYTES) {
+        if (size > maxBytes) {
             throw new HttpError(413, 'request body too large');
         }
         chunks.push(chunk);

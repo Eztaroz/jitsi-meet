@@ -59,10 +59,13 @@ const keyOf = (part: Pick<ILayoutPart, 'id' | 'kind' | 'scope'>) => JSON.stringi
  * @param {ILayout} layout - The layout to keep.
  * @param {number} version - Its version number.
  * @param {ILayoutPart[]} [previous] - The parts the database held before; the removed ones are carried over.
+ * @param {Object} [removal] - When and by whom a save is made: the live parts of `previous` that the layout no longer has
+ * are kept as removed by them. Without it they are dropped, as when a database is copied.
  * @returns {IStoredLayout}
  * @throws {Error} When a part of the layout has the id of a removed part.
  */
-export function storedLayoutOf(layout: ILayout, version: number, previous: ILayoutPart[] = []): IStoredLayout {
+export function storedLayoutOf(layout: ILayout, version: number, previous: ILayoutPart[] = [],
+        removal?: { at: Date; by: string; }): IStoredLayout {
     const parts: ILayoutPart[] = [];
     const add = (kind: LayoutPartKind, scope: string, id: string, position: number, name: string | undefined, data: object) => {
         parts.push({ data: JSON.stringify(data), id, kind, ...name === undefined ? {} : { name }, position, scope });
@@ -85,6 +88,9 @@ export function storedLayoutOf(layout: ILayout, version: number, previous: ILayo
 
     for (const part of previous) {
         if (!part.removed) {
+            if (removal && !live.has(keyOf(part))) {
+                parts.push({ ...part, removed: removal });
+            }
             continue;
         }
         if (live.has(keyOf(part))) {

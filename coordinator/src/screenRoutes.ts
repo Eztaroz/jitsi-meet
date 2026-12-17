@@ -161,7 +161,8 @@ export interface IScreenSessions {
     accounts: Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'addCoordinatorRole' | 'audit' | 'coordinatorAccount'
         | 'coordinatorAccounts' | 'coordinatorRole' | 'coordinatorRoles' | 'grantRole' | 'noteCoordinatorSignIn'
         | 'removeCoordinatorAccount' | 'removeCoordinatorRole' | 'revokeRole' | 'roleHeldBy' | 'roleHolders' | 'rolesOf'
-        | 'setCoordinatorAdministrator' | 'updateCoordinatorRole'>;
+        | 'setCoordinatorAdministrator' | 'updateCoordinatorRole'
+        | 'layout' | 'saveLayout'>;
     sessionKey: Buffer | string;
     sessionTtlMs: number;
 }

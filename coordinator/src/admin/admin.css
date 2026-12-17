@@ -57,6 +57,58 @@ button.danger { background: var(--danger); border-color: var(--danger); color: #
 button.danger-outline { background: transparent; border-color: var(--danger); color: var(--danger); }
 button.danger-outline[disabled] { opacity: .45; }
 
+/* The Layout tab: a center at a time, every edit in a draft (yellow changed, green new, red to remove). */
+.form-ok { background: var(--surface-2); border-radius: var(--radius-sm); margin: 0 0 .75rem; padding: .5rem .75rem; }
+.muted { color: var(--muted); }
+.layout-grid { display: grid; gap: 1rem; grid-template-columns: 14rem 1fr; padding-bottom: 5rem; }
+#layout-centers { display: grid; align-content: start; gap: .35rem; }
+#layout-centers button { text-align: left; }
+#layout-centers button[aria-current='true'] { border-color: var(--accent); font-weight: 600; }
+#layout-centers details { margin-top: .5rem; }
+.lay-head { align-items: end; display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
+.lay-head label { display: grid; font-size: .9rem; gap: .25rem; }
+.lay-head .locked, td .locked { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lay-table { border-collapse: collapse; margin-bottom: .5rem; width: 100%; }
+.lay-table th, .lay-table td { border-bottom: 1px solid var(--line); padding: .35rem .5rem; text-align: left; vertical-align: top; }
+.lay-table th { color: var(--muted); font-size: .88rem; font-weight: 600; }
+.lay-table .changed, .lay-head .changed { background: #fff3c4; }
+.lay-table tr.new td { background: #e3f5e1; }
+.lay-table tr.removing td { background: #fde4e4; text-decoration: line-through; }
+.lay-table tr.removing td:last-child { text-decoration: none; }
+.lay-table tr.gone td { color: var(--muted); text-decoration: line-through; }
+.lay-table .stage-pick { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+.lay-table .stage-pick label { align-items: center; display: inline-flex; gap: .25rem; }
+.lay-section { align-items: center; display: flex; justify-content: space-between; margin: 1rem 0 .35rem; }
+.lay-section h3 { font-size: 1rem; margin: 0; }
+.draftbar { align-items: center; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); bottom: 1rem; box-shadow: var(--shadow-lg); display: flex; gap: .75rem; left: 50%; padding: .6rem 1rem; position: fixed; transform: translateX(-50%); width: min(60rem, 94vw); z-index: 15; }
+.draftbar[hidden] { display: none; }
+.draftbar.dirty { border-color: #e2b600; box-shadow: 0 0 0 3px #fff3c4, var(--shadow-lg); }
+.draftbar #layout-count { flex: 1; font-weight: 600; }
+.drawer.wide { width: min(40rem, 100vw); }
+.changes { display: grid; gap: .35rem; list-style: none; margin: 0; padding: 0; }
+.changes li { border-bottom: 1px solid var(--line); padding-bottom: .35rem; }
+.changes li.both { background: #fff3c4; }
+.refusals { background: var(--danger-soft); border-radius: var(--radius-sm); color: var(--danger); padding: .5rem .75rem; }
+.refusals ul { margin: .25rem 0 0; padding-left: 1.2rem; }
+.two-sides { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+/* The pathway lanes and the stage catalog of the Layout tab (#82). */
+.lane { border: 1px solid var(--line); border-radius: var(--radius-sm); margin-bottom: 1rem; padding: .6rem .75rem; }
+.lane.changed { background: #fffbe6; }
+.lane.new { background: #f1faf0; }
+.lane.removing { background: #fdf0f0; }
+.lane-head { align-items: end; display: flex; flex-wrap: wrap; gap: .5rem .9rem; margin-bottom: .5rem; }
+.lane-head label { display: grid; font-size: .9rem; gap: .2rem; }
+.lane-head .locked { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lane-clinics { color: var(--muted); font-size: .88rem; }
+.lane-stages { align-items: stretch; display: flex; flex-wrap: wrap; gap: .5rem; }
+.stage-box { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); display: grid; gap: .2rem; min-width: 9.5rem; padding: .4rem .55rem; }
+.stage-box.locked { background: var(--surface-2); }
+.stage-box .stage-id { color: var(--muted); font-size: .8rem; }
+.stage-box .warn { color: var(--danger); font-size: .85rem; }
+.stage-box .stage-tools { display: flex; gap: .25rem; }
+.stage-box .stage-tools button { padding: .1rem .45rem; }
+.lane-out { align-items: center; color: var(--muted); display: flex; flex-wrap: wrap; font-size: .88rem; gap: .35rem; margin-top: .5rem; }
+.lane-add { margin-top: .5rem; }
 /* The Roles tab. */
 #roles-table { border-collapse: collapse; width: 100%; }
 #roles-table th, #roles-table td { border-bottom: 1px solid var(--line); padding: .5rem .75rem; text-align: left; vertical-align: top; }
@@ -88,3 +140,23 @@ button.danger-outline[disabled] { opacity: .45; }
 .drawer-roles label { align-items: flex-start; }
 .drawer-roles .sub { display: block; }
 @media (max-width: 760px) { .sides { grid-template-columns: 1fr; } }
+
+/* The Layout tab's sub-tabs, and its questionnaire cards and waiting video table. */
+.subtabs { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .75rem; }
+.subtabs button[aria-current='true'] { border-color: var(--accent); font-weight: 600; }
+#panel-layout [data-sub-panel] { display: none; }
+#panel-layout[data-sub='centers'] #layout-grid { display: grid; }
+#panel-layout[data-sub='stages'] #layout-stages { display: block; padding-bottom: 5rem; }
+#panel-layout[data-sub='questionnaires'] #layout-questionnaires, #panel-layout[data-sub='videos'] #layout-videos { display: block; padding-bottom: 5rem; }
+.q-card { border: 1px solid var(--line); border-radius: var(--radius-sm); margin-bottom: .75rem; padding: .75rem; }
+.q-card.new { background: #e3f5e1; }
+.q-card.removing { background: #fde4e4; }
+.q-card.removing .q-head h3 { text-decoration: line-through; }
+.q-head { align-items: end; display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: .5rem; }
+.q-head label { display: grid; font-size: .9rem; gap: .25rem; }
+.q-head .locked { color: var(--muted); font-variant-numeric: tabular-nums; }
+.q-question { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .35rem; }
+.q-question input.changed, .q-head input.changed { background: #fff3c4; }
+.q-question .q-text { flex: 2 1 16rem; }
+.q-question .q-choice { flex: 1 1 8rem; }
+.layout-parts .note { color: var(--muted); font-size: .9rem; margin: 0 0 .5rem; }
