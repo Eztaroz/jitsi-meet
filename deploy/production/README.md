@@ -69,7 +69,7 @@ Needs Docker with the Compose plugin, a clone of this repository at the release 
    touch "$RECORDER_BOT_STORAGE_ROOT/.recorder-bot-storage-root"
    ```
 
-5. **The configuration**: `cp coordinator/rooms.example.json coordinator/rooms.json` and edit it for the hospital (see `coordinator/deploy/README.md`, "Settings" and "Pathways"). Put the waiting videos in `videos/` (the `file` of each in `rooms.json` is a path under the public URL).
+5. **The configuration**: `cp coordinator/rooms.example.json coordinator/rooms.json` and edit it for the hospital (see `coordinator/deploy/README.md`, "Settings" and "Pathways"). The coordinator service no longer reads it: it is only what the one-off seeding command moves into the service's database, and `COORDINATOR_ROOMS_FILE` must then be removed from the stack in the same deploy (`coordinator/deploy/README.md`, "The layout in the database"). Put the waiting videos in `videos/` (the `file` of each in `rooms.json` is a path under the public URL).
 
 6. **Check and start**:
 

@@ -14,6 +14,8 @@ import type { RecorderBot } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const SECRET = 'system-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -37,7 +39,7 @@ describe('the coordinator service makes each consultation\'s id and keeps its co
      */
     async function boot(): Promise<void> {
         store = new Store(dir);
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: { centers: [] },
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,

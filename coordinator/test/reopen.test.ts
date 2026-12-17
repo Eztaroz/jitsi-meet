@@ -16,6 +16,8 @@ import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const pair = () => generateKeyPairSync('rsa', {
     modulusLength: 2048,
     privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
@@ -57,7 +59,7 @@ describe('reopening a done encounter', () => {
     beforeEach(() => {
         mock.timers.enable({ apis: [ 'Date' ], now: at('08:00') });
         store = new Store(mkdtempSync(join(tmpdir(), 'reopen-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout: LAYOUT,
             prosody: { rooms: async () => ({ rooms: [] }), sendMove: async () => undefined } as unknown as Prosody,

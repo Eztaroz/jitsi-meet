@@ -6,6 +6,7 @@ import type { ITelemedAppointment } from './his.ts';
 import { DatabaseError, MariaDbClient } from './mariadbClient.ts';
 import type { IStatement, StatementResult } from './mariadbWorker.ts';
 import { applyMigrations } from './migrations.ts';
+import { type IStoredLayout, NO_LAYOUT } from './layoutStorage.ts';
 import type { IBypassDay } from './nhso.ts';
 import type { IState } from './rules.ts';
 import type { StoreChange } from './stateChanges.ts';
@@ -15,17 +16,21 @@ import {
     type ICoordinatorAccount,
     type ICoordinatorAccountRow,
     type IEncounterRow,
+    type ILayoutPartRow,
     type IMoveRecord,
     type IStore,
     type ISweepResult,
     type ITelemedAppointmentRow,
     type ITelemedDay,
     type ITelemedReadRow,
+    LAYOUT_PART_COLUMNS,
     auditOfRow,
     bypassDayOfRow,
     consultationOfRow,
     coordinatorAccountOfRow,
     encounterOfRow,
+    layoutPartOfRow,
+    layoutPartValues,
     moveOfRow,
     surveyOfRow,
     telemedDayOfRows
@@ -401,6 +406,44 @@ export class MariaDbStore implements IStore {
      */
     removeCoordinatorAccount(staffId: string): boolean {
         return changed(this._client.query('DELETE FROM coordinator_accounts WHERE staff_id = ?', [ staffId ]));
+    }
+
+    /**
+     * Reads the layout.
+     *
+     * @returns {IStoredLayout}
+     */
+    layout(): IStoredLayout {
+        const [ row ] = this._client.select<{ version: number | bigint; }>('SELECT version FROM layout_version WHERE id = 1');
+
+        if (!row) {
+            return NO_LAYOUT;
+        }
+
+        const rows = this._client.select<ILayoutPartRow>(`SELECT ${LAYOUT_PART_COLUMNS} FROM layout_parts ORDER BY kind, scope, position, id`);
+
+        return { parts: rows.map(layoutPartOfRow), version: Number(row.version) };
+    }
+
+    /**
+     * Saves the whole layout and the audit entries of the change, in one transaction.
+     *
+     * @param {IStoredLayout} layout - The parts and the version.
+     * @param {IAuditEntry[]} audit - What to log with it.
+     * @returns {void}
+     */
+    saveLayout(layout: IStoredLayout, audit: IAuditEntry[] = []): void {
+        this._client.batch([
+            { params: [], sql: 'DELETE FROM layout_parts' },
+            ...layout.parts.map(part => {
+                return {
+                    params: layoutPartValues(part),
+                    sql: `INSERT INTO layout_parts (${LAYOUT_PART_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+                };
+            }),
+            { params: [ layout.version ], sql: 'REPLACE INTO layout_version (id, version) VALUES (1, ?)' },
+            ...audit.map(entry => statementOf({ audit: entry, kind: 'audit' }, new Date().toISOString()))
+        ]);
     }
 
     /**

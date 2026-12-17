@@ -3,13 +3,14 @@ import { generateKeyPairSync } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { describe, it } from 'node:test';
 
-import { CoordinatorService } from '../src/coordinatorService.ts';
 import { MariaDbStore } from '../src/mariadbStore.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { createStandbyApi, waitUntilActive, watchActive } from '../src/standby.ts';
 import type { IStore } from '../src/store.ts';
+
+import { newCoordinatorService } from './serviceOver.ts';
 
 import { testMariaDb, wipeMariaDb } from './storeBackends.ts';
 
@@ -162,7 +163,7 @@ describe('two coordinator services on one MariaDB', { skip: !mariadb && 'COORDIN
 
         const first = new MariaDbStore(mariadb!);
         const second = new MariaDbStore(mariadb!);
-        const make = (store: IStore) => new CoordinatorService({
+        const make = (store: IStore) => newCoordinatorService({
             auditKey: 'audit-key',
             layout: { centers: [] },
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,

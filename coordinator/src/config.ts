@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { IAuthMedPsuConfig } from './authMedPsu.ts';
 import type { IHisConfig } from './his.ts';
 import type { IMariaDbConfig } from './mariadbStore.ts';
-import { type ICenterSource, type ILayoutSource, type IPathwaySource, buildLayout, checkLayout } from './layout.ts';
+import { type ICenterSource, type ILayoutSource, type IPathwaySource, type IStageNameClash, buildLayout, checkLayout } from './layout.ts';
 import { loadQuestionnaires } from './questionnaires.ts';
 import {
     type IClinic,
@@ -50,9 +50,6 @@ export interface IConfig {
      * `COORDINATOR_HIS_TELEMED_URL` is set (ADR 0026). Unset, they are not read.
      */
     hisTelemed?: IHisConfig & { everyMs: number; };
-
-    /** The center, its stations and each station's lounge (`COORDINATOR_ROOMS_FILE`). */
-    layout: ILayout;
 
     /**
      * The pipeline's own secret (`COORDINATOR_PIPELINE_SECRET`): it alone sets a worker draining. Unset, nobody can.
@@ -282,6 +279,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IConfig {
             + 'COORDINATOR_HIS_URL and COORDINATOR_HIS_SECRET (ADR 0023)');
     }
 
+    // The rooms file stopped counting once seeded: two places must not say what the layout is.
+    if (env.COORDINATOR_ROOMS_FILE?.trim()) {
+        throw new Error('COORDINATOR_ROOMS_FILE is set, but the layout is kept in the coordinator\'s database now (ADR 0029). '
+            + 'Seed it once with `node src/seedLayoutMain.ts <the rooms file>`, then remove COORDINATOR_ROOMS_FILE from the stack');
+    }
+
     const config = buildConfig(env);
 
     // Without the marker the video player's own participant would be taken for a patient or for staff.
@@ -323,7 +326,6 @@ function buildConfig(env: NodeJS.ProcessEnv): IConfig {
         timeZone: loadTimeZone(env.COORDINATOR_TIME_ZONE?.trim()),
         ...env.COORDINATOR_HIS_URL?.trim() ? { his: hisConfig(env) } : {},
         ...env.COORDINATOR_HIS_TELEMED_URL?.trim() ? { hisTelemed: hisTelemedConfig(env) } : {},
-        layout: loadLayout(env.COORDINATOR_ROOMS_FILE?.trim()),
         prosodyUrl: required(env, 'COORDINATOR_PROSODY_URL').replace(/\/+$/u, ''),
         recorderBots: workerSecretsFile ? [] : workers.recorderBots ?? [ {
             id: 'recorder-bot',
@@ -582,10 +584,11 @@ function stationStages(station: IRawStation, fail: (why: string) => Error): stri
  * that serves several stages names `"stages": [ ... ]` instead of `"stage"` (ADR 0018).
  *
  * @param {string|undefined} file - The file; unset for none.
+ * @param {IStageNameClash[]} [clashes] - Where to add each stage id the file names twice.
  * @returns {ILayout}
  * @throws {Error} When the file is malformed, or in the format of station rooms.
  */
-export function loadLayout(file: string | undefined): ILayout {
+export function loadLayout(file: string | undefined, clashes?: IStageNameClash[]): ILayout {
     if (!file) {
         return buildLayout({ centers: [] });
     }
@@ -668,7 +671,7 @@ export function loadLayout(file: string | undefined): ILayout {
     const videos = loadVideos(raw.videos, fail);
     const questionnaires = loadQuestionnaires((raw as { questionnaires?: unknown; }).questionnaires, fail);
     const source: ILayoutSource = { centers, ...questionnaires ? { questionnaires } : {}, ...videos ? { videos } : {} };
-    const layout = buildLayout(source);
+    const layout = buildLayout(source, clashes);
     const refusal = checkLayout(layout);
 
     if (refusal) {

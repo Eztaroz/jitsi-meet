@@ -15,6 +15,8 @@ import type { RecorderBot } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
+import { newCoordinatorService } from './serviceOver.ts';
+
 const SECRET = 'system-secret';
 const { privateKey } = generateKeyPairSync('rsa', {
     modulusLength: 2048,
@@ -38,7 +40,7 @@ describe('the hospital system\'s API for encounters and pathways', () => {
 
     before(async () => {
         store = new Store(mkdtempSync(join(tmpdir(), 'pathway-api-')));
-        service = new CoordinatorService({
+        service = newCoordinatorService({
             auditKey: 'audit-key',
             layout,
             prosody: { rooms: async () => ({ rooms: [] }) } as unknown as Prosody,

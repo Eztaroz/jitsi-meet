@@ -1,6 +1,7 @@
 /**
  * Copies everything one store holds into another: the one-off move of a deployment from SQLite to MariaDB (ADR 0015).
  */
+import { holdsLayout } from './layoutStorage.ts';
 import type { IStore } from './store.ts';
 
 /** How many writes go in one transaction. */
@@ -19,12 +20,13 @@ export interface ICopyCounts {
     bypassDays: number;
     consultations: number;
     encounters: number;
+    layoutParts: number;
     moves: number;
     surveys: number;
 }
 
 /**
- * Copies every encounter, move, audit entry, survey, consultation and NHSO bypass day, and the patients' rooms and
+ * Copies every encounter, move, audit entry, survey, consultation, NHSO bypass day and part of the layout, and the patients' rooms and
  * staff's stations, from a store into an empty one. It refuses a target that already holds something, so that running
  * it twice does not write the audit log twice.
  *
@@ -36,9 +38,10 @@ export function copyStore(source: IStore, target: IStore): ICopyCounts {
     const held = target.load();
 
     if (held.encounters.length || held.moves.length || target.audit(1).length || target.allConsultations().length
-            || target.surveys(new Date(0), FAR_FUTURE).length || target.bypassDays(FIRST_DAY, LAST_DAY).length) {
-        throw new Error('the target database already holds encounters, moves, audit entries, surveys, consultations or '
-            + 'NHSO bypass days');
+            || target.surveys(new Date(0), FAR_FUTURE).length || target.bypassDays(FIRST_DAY, LAST_DAY).length
+            || holdsLayout(target.layout())) {
+        throw new Error('the target database already holds encounters, moves, audit entries, surveys, consultations, '
+            + 'NHSO bypass days or a layout');
     }
 
     const state = source.load();
@@ -46,6 +49,7 @@ export function copyStore(source: IStore, target: IStore): ICopyCounts {
     const consultations = source.allConsultations();
     const surveys = source.surveys(new Date(0), FAR_FUTURE);
     const bypassDays = source.bypassDays(FIRST_DAY, LAST_DAY);
+    const layout = source.layout();
 
     // The newest first is what the store gives; the audit log is written oldest first, to keep its order.
     const audit = source.audit(Number.MAX_SAFE_INTEGER).reverse();
@@ -67,12 +71,16 @@ export function copyStore(source: IStore, target: IStore): ICopyCounts {
     for (const day of bypassDays) {
         target.putBypassDay(day);
     }
+    if (holdsLayout(layout)) {
+        target.saveLayout(layout);
+    }
 
     return {
         audit: audit.length,
         bypassDays: bypassDays.length,
         consultations: consultations.length,
         encounters: state.encounters.length,
+        layoutParts: layout.parts.length,
         moves: state.moves.length,
         surveys: surveys.length
     };

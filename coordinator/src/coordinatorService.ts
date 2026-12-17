@@ -23,6 +23,7 @@ import { lastMidnight, localDate, nextMidnight } from './midnight.ts';
 import { MoveEffects } from './moveEffects.ts';
 import { type IBypassDay, type INhsoChecker, type NhsoStatus, bypassCsv, dayOf } from './nhso.ts';
 import { type ILayoutRefusal, type ILayoutSource, buildLayout, checkLayout } from './layout.ts';
+import { layoutOfStored } from './layoutStorage.ts';
 import {
     DONE, EXAMINATION, allStages, findPathway, pathwaysOf, resolvePathway, stageName, strandedStages
 } from './pathways.ts';
@@ -251,7 +252,6 @@ export class CoordinatorService {
 
         /** The HIS, read for the day's telemed appointments (ADR 0026). Unset, it is not read for them. */
         dayAppointments?: IDayAppointmentSource;
-        layout: ILayoutSource;
 
         /** The recorder bots that have fallen silent; their consultations are taken over (ADR 0016). Unset, none are. */
         lostRecorderBots?: (claimedBy: string[]) => { id: string; lastSeen: Date; }[];
@@ -337,7 +337,8 @@ export class CoordinatorService {
      */
     constructor(opts: CoordinatorService['_opts']) {
         this._opts = opts;
-        this._layout = buildLayout(opts.layout);
+        // The layout is the database's, read when the service starts: on a standby's taking over, that is now (ADR 0029).
+        this._layout = buildLayout(layoutOfStored(opts.store.layout()));
         this._telemed = new TelemedReader({
             clinics: this._clinics(),
             source: opts.dayAppointments,

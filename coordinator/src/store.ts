@@ -10,6 +10,7 @@ import type { ITelemedAppointment } from './his.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import type { IBypassDay } from './nhso.ts';
 import { DEFAULT_PATHWAY_ID } from './pathways.ts';
+import { type ILayoutPart, type IStoredLayout, type LayoutPartKind, NO_LAYOUT } from './layoutStorage.ts';
 import type { ISentQuestionnaire } from './questionnaires.ts';
 import type { IEncounter, IMove, IState } from './rules.ts';
 import type { StoreChange } from './stateChanges.ts';
@@ -252,6 +253,9 @@ export interface IStore {
     /** Whether this instance holds the active place now. Throws when that cannot be told. */
     holdsActive: () => boolean;
 
+    /** Reads the layout: its parts, removed ones included, and its version; version 0 and no parts when none was saved. */
+    layout: () => IStoredLayout;
+
     /** Reads the saved state. */
     load: () => IState;
 
@@ -287,6 +291,16 @@ export interface IStore {
 
     /** Replaces the copy of a day's telemed appointments with what was read, all of it or none (ADR 0026). */
     replaceTelemedDay: (day: string, appointments: ITelemedAppointment[], readAt: Date) => void;
+
+    /**
+     * Saves the whole layout, replacing what was kept, with the audit entries of the change, in one transaction: all of
+     * it is saved or none (ADR 0029).
+     *
+     * @param {IStoredLayout} layout - The parts and the new version.
+     * @param {IAuditEntry[]} [audit] - What to log with it.
+     * @returns {void}
+     */
+    saveLayout: (layout: IStoredLayout, audit?: IAuditEntry[]) => void;
 
     /** Reads the station of each staff member, by verified identity id. */
     staffStations: () => Record<string, string>;
@@ -452,6 +466,49 @@ export function surveyOfRow(json: string): ISurvey {
     return { ...survey, submittedAt: new Date(survey.submittedAt) };
 }
 
+/** A row of the `layout_parts` table, as either database returns it. */
+export interface ILayoutPartRow {
+    data: string;
+    id: string;
+    kind: string;
+    name: string | null;
+    position: number | bigint;
+    removed_at: string | null;
+    removed_by: string | null;
+    scope: string;
+}
+
+/**
+ * Reads a part of the layout back.
+ *
+ * @param {ILayoutPartRow} r - The row.
+ * @returns {ILayoutPart}
+ */
+export function layoutPartOfRow(r: ILayoutPartRow): ILayoutPart {
+    return {
+        data: r.data,
+        id: r.id,
+        kind: r.kind as LayoutPartKind,
+        ...r.name === null ? {} : { name: r.name },
+        position: Number(r.position),
+        ...r.removed_at === null ? {} : { removed: { at: new Date(r.removed_at), by: r.removed_by ?? '' } },
+        scope: r.scope
+    };
+}
+
+/**
+ * Makes the values of a part's row, in the order of the columns of `layout_parts`.
+ *
+ * @param {ILayoutPart} part - The part.
+ * @returns {unknown[]}
+ */
+export function layoutPartValues(part: ILayoutPart): unknown[] {
+    return [ part.kind, part.scope, part.id, part.position, part.name ?? null, part.data,
+        part.removed?.at.toISOString() ?? null, part.removed?.by ?? null ];
+}
+
+export const LAYOUT_PART_COLUMNS = 'kind, scope, id, position, name, data, removed_at, removed_by';
+
 export class Store implements IStore {
     private readonly _db: DatabaseSync;
 
@@ -541,6 +598,20 @@ export class Store implements IStore {
             .some(c => c.name === 'administrator')) {
             this._db.exec('ALTER TABLE coordinator_accounts ADD COLUMN administrator INTEGER NOT NULL DEFAULT 0');
         }
+
+        // The layout (ADR 0029): a row for each part, removed ones kept; one row for the version.
+        this._db.exec(`CREATE TABLE IF NOT EXISTS layout_parts (
+            kind TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            name TEXT,
+            data TEXT NOT NULL,
+            removed_at TEXT,
+            removed_by TEXT,
+            PRIMARY KEY (kind, scope, id)
+        )`);
+        this._db.exec('CREATE TABLE IF NOT EXISTS layout_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)');
 
         this._db.exec(`CREATE TABLE IF NOT EXISTS consultations (
             id TEXT PRIMARY KEY,
@@ -888,6 +959,51 @@ export class Store implements IStore {
      */
     removeCoordinatorAccount(staffId: string): boolean {
         return Number(this._db.prepare('DELETE FROM coordinator_accounts WHERE staff_id = ?').run(staffId).changes) > 0;
+    }
+
+    /**
+     * Reads the layout.
+     *
+     * @returns {IStoredLayout}
+     */
+    layout(): IStoredLayout {
+        const row = this._db.prepare('SELECT version FROM layout_version WHERE id = 1').get() as { version: number | bigint; } | undefined;
+
+        if (!row) {
+            return NO_LAYOUT;
+        }
+
+        const rows = this._db.prepare(`SELECT ${LAYOUT_PART_COLUMNS} FROM layout_parts ORDER BY kind, scope, position, id`)
+            .all() as unknown as ILayoutPartRow[];
+
+        return { parts: rows.map(layoutPartOfRow), version: Number(row.version) };
+    }
+
+    /**
+     * Saves the whole layout and the audit entries of the change.
+     *
+     * @param {IStoredLayout} layout - The parts and the version.
+     * @param {IAuditEntry[]} audit - What to log with it.
+     * @returns {void}
+     */
+    saveLayout(layout: IStoredLayout, audit: IAuditEntry[] = []): void {
+        const insert = this._db.prepare(`INSERT INTO layout_parts (${LAYOUT_PART_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+
+        this._db.exec('BEGIN');
+        try {
+            this._db.exec('DELETE FROM layout_parts');
+            for (const part of layout.parts) {
+                insert.run(...layoutPartValues(part) as (string | number | null)[]);
+            }
+            this._db.prepare('INSERT OR REPLACE INTO layout_version (id, version) VALUES (1, ?)').run(layout.version);
+            for (const entry of audit) {
+                this.addAudit(entry);
+            }
+            this._db.exec('COMMIT');
+        } catch (error) {
+            this._db.exec('ROLLBACK');
+            throw error;
+        }
     }
 
     /**
