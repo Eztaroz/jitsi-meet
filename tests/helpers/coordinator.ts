@@ -582,15 +582,16 @@ export function withdrawRole(id: string, roleId: string): void {
  *
  * @param {string} id - The staff id, which the coordinator's token carries as `context.user.id`.
  * @param {string} roleId - The role's id and name.
- * @param {string[]} stages - The stage ids the role views and acts on.
+ * @param {string[]} stages - The stage ids the role views, and acts on unless `acting` says otherwise.
+ * @param {string[]} [acting] - The stage ids it acts on, within those it views; none for a role that only views.
  * @returns {string} The staff id, so that a token's claims can be written around the call.
  */
-export function coordinatorWithStages(id: string, roleId: string, stages: string[]): string {
+export function coordinatorWithStages(id: string, roleId: string, stages: string[], acting: string[] = stages): string {
     inStore(`
             const everything = allCentersAndStages(buildLayout(layoutOfStored(store.layout())));
             const shown = process.env.STAGES.split(',');
             const role = {
-                acting: { centers: everything.acting.centers, stages: shown },
+                acting: { centers: everything.acting.centers, stages: process.env.ACTING ? process.env.ACTING.split(',') : [] },
                 id: process.env.ROLE_ID,
                 name: process.env.ROLE_ID,
                 viewing: { centers: everything.viewing.centers, stages: shown }
@@ -598,7 +599,7 @@ export function coordinatorWithStages(id: string, roleId: string, stages: string
 
             store.addCoordinatorAccount({ addedAt: new Date(), staffId: process.env.STAFF_ID });
             store.addCoordinatorRole(role);
-            store.grantRole(process.env.STAFF_ID, role.id);`, { ROLE_ID: roleId, STAFF_ID: id, STAGES: stages.join(',') });
+            store.grantRole(process.env.STAFF_ID, role.id);`, { ACTING: acting.join(','), ROLE_ID: roleId, STAFF_ID: id, STAGES: stages.join(',') });
 
     return id;
 }

@@ -118,6 +118,10 @@ describe('joining a patient\'s room from the screen (ADR 0024)', () => {
         const handle = createScreenRoutes({
             act: async () => false,
             service: {
+                layout: { centers: [] },
+                rooms: async () => [],
+                state: { encounters: [] },
+                telemedToday: () => undefined,
                 joinRoom: async (coordinator: unknown, room: string) => {
                     asked.push({ coordinator, room });
 

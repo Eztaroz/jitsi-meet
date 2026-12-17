@@ -39,7 +39,7 @@ const LAYOUT: ILayoutSource = {
 };
 
 const NURSES: ICoordinatorRole = {
-    acting: { centers: [ 'c1' ], stages: [ 'intake' ] },
+    acting: { centers: [ 'c1' ], stages: [ 'waiting', 'intake' ] },
     id: 'nurses',
     name: 'Intake nurses',
     viewing: { centers: [ 'c1' ], stages: [ 'waiting', 'intake' ] }
