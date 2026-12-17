@@ -3,18 +3,16 @@ import { readFileSync } from 'node:fs';
 import type { IAuthMedPsuConfig } from './authMedPsu.ts';
 import type { IHisConfig } from './his.ts';
 import type { IMariaDbConfig } from './mariadbStore.ts';
-import { DONE, EXAMINATION, WAITING, pathwaysOf } from './pathways.ts';
+import { type ICenterSource, type ILayoutSource, type IPathwaySource, buildLayout, checkLayout } from './layout.ts';
 import { loadQuestionnaires } from './questionnaires.ts';
 import {
     type IClinic,
     type ILayout,
-    type IPathway,
     type IRoleMarker,
     type IRoleMarkers,
     type IStation,
     type IVideo,
-    parseRoleMarker,
-    sameRoom
+    parseRoleMarker
 } from './rooms.ts';
 import { sessionKeyFrom } from './screenSession.ts';
 import { DEFAULT_PLAY_TIMEOUT_MS } from './videoPlayer.ts';
@@ -500,20 +498,21 @@ function loadVideos(raw: unknown, fail: (why: string) => Error): IVideo[] | unde
 interface IRawCenter {
     clinics?: IClinic[];
     id?: unknown;
+    name?: unknown;
     pathway?: string;
     pathways?: unknown;
     stations?: unknown;
 }
 
 /**
- * Checks the pathways of a center: each starts with `waiting` and ends with `done`, and its stages are unique, each
- * with a name.
+ * Reads the pathways of a center: each has an id, an optional name and its stages, each with an id and a name.
+ * Whether they start with `waiting`, end with `done` and name a stage once is the layout check's (`checkLayout`).
  *
  * @param {unknown} raw - The center's "pathways"; unset for none.
  * @param {Function} fail - Makes the error to throw.
- * @returns {IPathway[]|undefined}
+ * @returns {IPathwaySource[]|undefined}
  */
-function loadPathways(raw: unknown, fail: (why: string) => Error): IPathway[] | undefined {
+function loadPathways(raw: unknown, fail: (why: string) => Error): IPathwaySource[] | undefined {
     if (raw === undefined) {
         return undefined;
     }
@@ -522,16 +521,14 @@ function loadPathways(raw: unknown, fail: (why: string) => Error): IPathway[] | 
     }
 
     const text = (value: unknown) => typeof value === 'string' && value.trim() !== '';
-    const ids: string[] = [];
 
-    return (raw as { id?: unknown; stages?: unknown; }[]).map(p => {
+    return (raw as { id?: unknown; name?: unknown; stages?: unknown; }[]).map(p => {
         if (!text(p.id) || !Array.isArray(p.stages)) {
             throw fail('every pathway needs an "id" and its "stages"');
         }
-        if (ids.includes(p.id as string)) {
-            throw fail(`two pathways are "${p.id}"`);
+        if (p.name !== undefined && !text(p.name)) {
+            throw fail(`pathway "${p.id}": "name" must be a text`);
         }
-        ids.push(p.id as string);
 
         const stages = (p.stages as { defaultVideo?: unknown; id?: unknown; name?: unknown; }[]).map(s => {
             if (!text(s.id)) {
@@ -548,69 +545,35 @@ function loadPathways(raw: unknown, fail: (why: string) => Error): IPathway[] | 
             };
         });
 
-        if (stages[0]?.id !== WAITING) {
-            throw fail(`pathway "${p.id}" must start with the stage "${WAITING}"`);
-        }
-        if (stages.length < 2 || stages.at(-1)?.id !== DONE) {
-            throw fail(`pathway "${p.id}" must end with the stage "${DONE}"`);
-        }
-
-        const seen = new Set<string>();
-
-        for (const s of stages) {
-            if (seen.has(s.id)) {
-                throw fail(`pathway "${p.id}" has the stage "${s.id}" twice`);
-            }
-            seen.add(s.id);
-        }
-
-        return { id: p.id as string, stages };
+        return { id: p.id as string, ...p.name === undefined ? {} : { name: p.name as string }, stages };
     });
 }
 
 interface IRawStation {
     id?: unknown;
     lounge?: unknown;
+    name?: unknown;
     stage?: unknown;
     stages?: unknown;
 }
 
 /**
- * Reads the stages a station of the rooms file serves: its `stage`, or its `stages` (ADR 0018).
+ * Reads the stages a station of the rooms file serves: its `stage`, or its `stages` (ADR 0018). Whether they can be
+ * served is the layout check's.
  *
  * @param {IRawStation} station - The station as the file writes it.
- * @param {string[]} servable - The stages of the center's pathways a station can serve: all but waiting and done.
  * @param {Function} fail - Makes the error, from the reason.
- * @returns {string[]} At least one stage.
- * @throws {Error} When the station names no stage, both forms, a stage twice, a stage it cannot serve, or examination
- * with another stage.
+ * @returns {string[]}
+ * @throws {Error} When the station names both forms, or neither.
  */
-function stationStages(station: IRawStation, servable: string[], fail: (why: string) => Error): string[] {
-    const choices = `stages of the center's pathways other than "${WAITING}" and "${DONE}" (${servable.join(', ')})`;
-
+function stationStages(station: IRawStation, fail: (why: string) => Error): string[] {
     if (station.stage !== undefined && station.stages !== undefined) {
         throw fail('names both "stage" and "stages": name one stage with "stage", or several with "stages"');
     }
 
     const stages = station.stages === undefined ? [ station.stage ] : station.stages;
 
-    if (!Array.isArray(stages) || !stages.length) {
-        throw fail(`needs a "stage", or "stages" as a list of at least one: the ${choices}`);
-    }
-    for (const stage of stages) {
-        if (typeof stage !== 'string' || !servable.includes(stage)) {
-            throw fail(`has the stage ${JSON.stringify(stage)}, which is not one of the ${choices}`);
-        }
-    }
-    if (new Set(stages).size !== stages.length) {
-        throw fail('names a stage twice in "stages"');
-    }
-    if (stages.length > 1 && stages.includes(EXAMINATION)) {
-        throw fail(`combines "${EXAMINATION}" with other stages: its queue is per doctor, so a station serves it alone `
-            + '(ADR 0018)');
-    }
-
-    return stages as string[];
+    return Array.isArray(stages) ? stages as string[] : [];
 }
 
 /**
@@ -624,7 +587,7 @@ function stationStages(station: IRawStation, servable: string[], fail: (why: str
  */
 export function loadLayout(file: string | undefined): ILayout {
     if (!file) {
-        return { centers: [] };
+        return buildLayout({ centers: [] });
     }
 
     const raw = JSON.parse(readFileSync(file, 'utf8')) as {
@@ -643,23 +606,22 @@ export function loadLayout(file: string | undefined): ILayout {
     }
 
     const text = (value: unknown) => typeof value === 'string' && value.trim() !== '';
-    const lounges: string[] = [];
-    const ids: string[] = [];
+    const named = (what: string, name: unknown) => {
+        if (name !== undefined && !text(name)) {
+            throw fail(`${what}: "name" must be a text`);
+        }
+    };
 
-    // A HIS clinic code says which clinic an appointment's encounter is at, so it may name one clinic only (ADR 0019).
-    const hisCodes = new Set<string>();
-
-    const centers = (raw.centers as IRawCenter[]).map(center => {
+    const centers = (raw.centers as IRawCenter[]).map((center): ICenterSource => {
         if (!text(center.id)) {
             throw fail('every center needs an "id"');
         }
         if (!Array.isArray(center.stations)) {
             throw fail(`center "${center.id}" needs "stations"`);
         }
+        named(`center "${center.id}"`, center.name);
 
         const pathways = loadPathways(center.pathways, fail);
-        const offered = pathwaysOf({ id: center.id as string, pathways, stations: [] });
-        const known = new Set(offered.flatMap(p => p.stages.map(s => s.id)));
 
         if (center.clinics !== undefined && !Array.isArray(center.clinics)) {
             throw fail(`center "${center.id}": "clinics" must be a list`);
@@ -675,40 +637,20 @@ export function loadLayout(file: string | undefined): ILayout {
                     && (!Array.isArray(clinic.hisCodes) || !clinic.hisCodes.every(code => text(code)))) {
                 throw fail(`clinic "${clinic.id}": "hisCodes" must be a list of HIS clinic codes`);
             }
-            for (const code of clinic.hisCodes ?? []) {
-                if (hisCodes.has(code)) {
-                    throw fail(`the HIS clinic code "${code}" is in two clinics`);
-                }
-                hisCodes.add(code);
-            }
-        }
-        for (const [ what, id ] of [ [ `center "${center.id}"`, center.pathway ],
-            ...(center.clinics ?? []).map(c => [ `clinic "${c.id}"`, c.pathway ]) ]) {
-            if (id !== undefined && !offered.some(p => p.id === id)) {
-                throw fail(`${what} follows the pathway "${id}", which is not in the center's "pathways"`);
-            }
         }
 
-        const servable = [ ...known ].filter(k => k !== WAITING && k !== DONE);
         const stations = (center.stations as IRawStation[]).map(s => {
             if (!text(s.id) || !text(s.lounge)) {
                 throw fail('every station needs an "id" and a "lounge"');
             }
+            named(`station "${s.id}"`, s.name);
 
             const station: IStation = {
                 id: s.id as string,
                 lounge: s.lounge as string,
-                stages: stationStages(s, servable, why => fail(`station "${s.id}" ${why}`))
+                ...s.name === undefined ? {} : { name: s.name as string },
+                stages: stationStages(s, why => fail(`station "${s.id}" ${why}`))
             };
-
-            if (ids.includes(station.id)) {
-                throw fail(`two stations are "${station.id}"`);
-            }
-            if (lounges.some(l => sameRoom(l, station.lounge))) {
-                throw fail(`two stations have the lounge "${station.lounge}"`);
-            }
-            ids.push(station.id);
-            lounges.push(station.lounge);
 
             return station;
         });
@@ -716,6 +658,7 @@ export function loadLayout(file: string | undefined): ILayout {
         return {
             id: center.id as string,
             stations,
+            ...center.name === undefined ? {} : { name: center.name as string },
             ...center.clinics ? { clinics: center.clinics } : {},
             ...center.pathway === undefined ? {} : { pathway: center.pathway },
             ...pathways ? { pathways } : {}
@@ -723,21 +666,16 @@ export function loadLayout(file: string | undefined): ILayout {
     });
 
     const videos = loadVideos(raw.videos, fail);
-    const videoIds = new Set((videos ?? []).map(v => v.id));
-
-    for (const center of centers) {
-        for (const pathway of center.pathways ?? []) {
-            for (const stage of pathway.stages) {
-                if (stage.defaultVideo !== undefined && !videoIds.has(stage.defaultVideo)) {
-                    throw fail(`stage "${stage.id}" of pathway "${pathway.id}" has the default video `
-                        + `"${stage.defaultVideo}", which is not in the "videos" catalogue`);
-                }
-            }
-        }
-    }
     const questionnaires = loadQuestionnaires((raw as { questionnaires?: unknown; }).questionnaires, fail);
+    const source: ILayoutSource = { centers, ...questionnaires ? { questionnaires } : {}, ...videos ? { videos } : {} };
+    const layout = buildLayout(source);
+    const refusal = checkLayout(layout);
 
-    return { centers, ...questionnaires ? { questionnaires } : {}, ...videos ? { videos } : {} };
+    if (refusal) {
+        throw fail(refusal.reason);
+    }
+
+    return layout;
 }
 
 /**

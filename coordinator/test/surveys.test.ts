@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { HttpError } from '../src/http.ts';
-import type { ILayout } from '../src/rooms.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import { initialState, step } from '../src/rules.ts';
 import { type ISurvey, parseSurvey, placeSurvey, surveysCsv } from '../src/surveys.ts';
 

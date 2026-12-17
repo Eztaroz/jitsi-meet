@@ -101,6 +101,11 @@
     /** The center's clinics' names, by id, as the last refresh found them. */
     let CLINIC_NAMES: Record<string, string> = {};
 
+    /** The names of the centers, their pathways and their stations, by id, as the last refresh found them. */
+    let CENTER_NAMES: Record<string, string> = {};
+    let PATHWAY_NAMES: Record<string, string> = {};
+    let STATION_NAMES: Record<string, string> = {};
+
     /** The clinic the board shows the patients of now; none while it shows all. */
     let CLINIC_SHOWN = '';
 
@@ -253,6 +258,9 @@
         /** The stations whose staff are in the patient's room now. */
         at?: string[];
 
+        /** The encounter's center, if it has one. */
+        center?: string;
+
         /** The encounter's clinic, if it has one. */
         clinic?: string;
 
@@ -265,6 +273,7 @@
         hn?: string;
 
         /** The stages of the encounter's pathway, in order, from `waiting` to `done`. */
+        pathway?: string;
         pathwayStages: string[];
 
         /** When the encounter started. */
@@ -303,7 +312,15 @@
         name: string;
     }
 
+    interface ICenterNames {
+        id: string;
+        name: string;
+        pathways: { id: string; name: string; }[];
+        stations: { id: string; name: string; }[];
+    }
+
     interface IState {
+        centers?: ICenterNames[];
         clinics: IClinic[];
         coordinator: { administrator?: boolean; id: string; name?: string; };
         examination: IExamination;
@@ -395,6 +412,9 @@
         free: ITeamMember[];
         id: string;
         lounge: string;
+
+        /** What the station is called: its name, else its id. */
+        name?: string;
         stages: string[];
     }
 
@@ -1471,7 +1491,7 @@
         const listed = (members: ITeamMember[]) => members.map(m => m.name || 'ไม่ระบุชื่อ').join(', ') || '—';
 
         staff.title = teams
-            .map(team => `${team.id}: ว่าง ${listed(team.free)} · ไม่ว่าง ${listed(team.busy)}`)
+            .map(team => `${team.name ?? team.id}: ว่าง ${listed(team.free)} · ไม่ว่าง ${listed(team.busy)}`)
             .join('\n');
     }
 
@@ -1531,7 +1551,7 @@
         const summary = el('summary');
 
         node.dataset.station = station;
-        summary.append(el('b', station), el('span', undefined, 'team-dots'), el('span', undefined, 'team-free'),
+        summary.append(el('b'), el('span', undefined, 'team-dots'), el('span', undefined, 'team-free'),
             el('span', undefined, 'team-busy'));
         node.append(summary, el('div', undefined, 'team-pop'));
 
@@ -1549,6 +1569,7 @@
         const pop = node.querySelector('.team-pop') as HTMLElement;
         const stage = stageNames(team.stages);
 
+        setText(node.querySelector('summary b') as Element, team.name ?? team.id);
         setText(node.querySelector('.team-free') as Element, `ว่าง ${team.free.length}`);
         setText(node.querySelector('.team-busy') as Element, `ไม่ว่าง ${team.busy.length}`);
         (node.querySelector('summary') as HTMLElement).title = stage;
@@ -1818,6 +1839,9 @@
      */
     function drawBoard(state: IState): void {
         CLINIC_NAMES = Object.fromEntries(state.clinics.map(c => [ c.id, c.name ]));
+        CENTER_NAMES = Object.fromEntries((state.centers ?? []).map(c => [ c.id, c.name ]));
+        PATHWAY_NAMES = Object.fromEntries((state.centers ?? []).flatMap(c => c.pathways).map(p => [ p.id, p.name ]));
+        STATION_NAMES = Object.fromEntries((state.centers ?? []).flatMap(c => c.stations).map(s => [ s.id, s.name ]));
 
         // A clinic kept from before that the center no longer has shows all of them.
         CLINIC_SHOWN = state.clinics.some(c => c.id === clinicPick) ? clinicPick : '';
@@ -2660,8 +2684,18 @@
                 ? [ { icon: 'key', key: 'nhso', label: 'สปสช.', tone: nhso,
                     value: NHSO_LABELS[nhso][0].replace('สปสช. ', '') } ]
                 : [],
-            { icon: 'users', key: 'at', label: 'เจ้าหน้าที่อยู่ด้วย', value: entry.at?.join(', ') || 'ไม่มี' }
+            { icon: 'users',
+                key: 'at',
+                label: 'เจ้าหน้าที่อยู่ด้วย',
+                value: entry.at?.map(id => STATION_NAMES[id] ?? id).join(', ') || 'ไม่มี' }
         ];
+
+        if (entry.center && CENTER_NAMES[entry.center]) {
+            facts.push({ icon: 'door', key: 'center', label: 'ศูนย์', value: CENTER_NAMES[entry.center] });
+        }
+        if (entry.pathway && PATHWAY_NAMES[entry.pathway] && PATHWAY_NAMES[entry.pathway] !== 'default') {
+            facts.push({ icon: 'swap', key: 'pathway', label: 'เส้นทาง', value: PATHWAY_NAMES[entry.pathway] });
+        }
 
         if (entry.clinic) {
             facts.push({ icon: 'clipboard', key: 'clinic', label: 'คลินิก', value: CLINIC_NAMES[entry.clinic] ?? entry.clinic });

@@ -2,7 +2,7 @@
  * Pathways: the ordered stages an encounter goes through, which come from the configuration, not the code (ADR 0013).
  * Only `waiting` (first), `done` (last) and `examination` mean anything to the code.
  */
-import type { ICenter, ILayout, IPathway, IStage } from './rooms.ts';
+import type { ICatalogStage, ICenter, ILayout, IPathway } from './rooms.ts';
 
 export const WAITING = 'waiting';
 export const DONE = 'done';
@@ -12,22 +12,25 @@ export const EXAMINATION = 'examination';
 export const DEFAULT_PATHWAY_ID = 'default';
 
 /**
- * The pathway of a deployment that configures none: the stages and their Thai names. The names are Thai on purpose: the
- * coordinator's screen and the deployment are Thai only and the service runs from source (see CLAUDE.md, story 9 of
- * #14); a deployment that wants other names configures its own `default` pathway (ADR 0013).
+ * The stages of a deployment that configures no pathway of its own, with their Thai names. The names are Thai on
+ * purpose: the coordinator's screen and the deployment are Thai only and the service runs from source (see CLAUDE.md,
+ * story 9 of #14); a deployment that wants other names configures its own `default` pathway (ADR 0013).
  */
+export const DEFAULT_STAGES: ICatalogStage[] = [
+    { id: WAITING, name: 'รอคิว' },
+    { id: 'registration', name: 'ลงทะเบียน' },
+    { id: 'intake', name: 'ให้ข้อมูลก่อนพบแพทย์' },
+    { id: 'examination', name: 'พบแพทย์' },
+    { id: 'aftercare', name: 'หลังพบแพทย์' },
+    { id: 'billing', name: 'ชำระเงิน' },
+    { id: 'pharmacy', name: 'รับยา' },
+    { id: DONE, name: 'เสร็จสิ้น' }
+];
+
+/** The pathway of a deployment that configures none. */
 export const DEFAULT_PATHWAY: IPathway = {
     id: DEFAULT_PATHWAY_ID,
-    stages: [
-        { id: WAITING, name: 'รอคิว' },
-        { id: 'registration', name: 'ลงทะเบียน' },
-        { id: 'intake', name: 'ให้ข้อมูลก่อนพบแพทย์' },
-        { id: 'examination', name: 'พบแพทย์' },
-        { id: 'aftercare', name: 'หลังพบแพทย์' },
-        { id: 'billing', name: 'ชำระเงิน' },
-        { id: 'pharmacy', name: 'รับยา' },
-        { id: DONE, name: 'เสร็จสิ้น' }
-    ]
+    stages: DEFAULT_STAGES.map(({ id }) => ({ id }))
 };
 
 export type PathwayRefusal = 'unknown_center' | 'unknown_clinic';
@@ -61,7 +64,7 @@ export function pathwaysOf(center: ICenter | undefined): IPathway[] {
  * @param {string} id - The pathway's id.
  * @returns {IPathway|undefined} The first center's that has it, or the default; none when it is not configured.
  */
-export function findPathway(layout: ILayout, id: string): IPathway | undefined {
+export function findPathway(layout: Pick<ILayout, 'centers'>, id: string): IPathway | undefined {
     const centers: (ICenter | undefined)[] = layout.centers.length ? layout.centers : [ undefined ];
 
     for (const center of centers) {
@@ -84,7 +87,7 @@ export function findPathway(layout: ILayout, id: string): IPathway | undefined {
  * @param {string} [where.clinic] - A clinic's id, in that center.
  * @returns {IResolvedPathway|{ reason: PathwayRefusal }}
  */
-export function resolvePathway(layout: ILayout, where: { center?: string; clinic?: string; }): IResolvedPathway | { reason: PathwayRefusal; } {
+export function resolvePathway(layout: Pick<ILayout, 'centers'>, where: { center?: string; clinic?: string; }): IResolvedPathway | { reason: PathwayRefusal; } {
     let center: ICenter | undefined;
 
     if (where.center === undefined) {
@@ -109,6 +112,17 @@ export function resolvePathway(layout: ILayout, where: { center?: string; clinic
 }
 
 /**
+ * The name of a stage in the catalog.
+ *
+ * @param {ILayout} layout - The layout.
+ * @param {string} stageId - The stage.
+ * @returns {string|undefined} Undefined when the catalog does not have it.
+ */
+function catalogName(layout: Pick<ILayout, 'stages'>, stageId: string): string | undefined {
+    return layout.stages.find(s => s.id === stageId)?.name;
+}
+
+/**
  * The name of a stage in a pathway.
  *
  * @param {ILayout} layout - The layout.
@@ -117,24 +131,26 @@ export function resolvePathway(layout: ILayout, where: { center?: string; clinic
  * @returns {string} The stage's name; its id when the pathway no longer has the stage.
  */
 export function stageName(layout: ILayout, pathwayId: string, stageId: string): string {
-    return findPathway(layout, pathwayId)?.stages.find(s => s.id === stageId)?.name ?? stageId;
+    return findPathway(layout, pathwayId)?.stages.some(s => s.id === stageId)
+        ? catalogName(layout, stageId) ?? stageId
+        : stageId;
 }
 
 /**
- * The stages of every pathway of the layout, each once: the default pathway's first, `done` last.
+ * The stages of every pathway of the layout, each once, with its catalog name: the default pathway's first, `done` last.
  *
  * @param {ILayout} layout - The layout.
- * @returns {IStage[]}
+ * @returns {ICatalogStage[]}
  */
-export function allStages(layout: ILayout): IStage[] {
+export function allStages(layout: ILayout): ICatalogStage[] {
     const centers: (ICenter | undefined)[] = layout.centers.length ? layout.centers : [ undefined ];
     const pathways = centers.flatMap(pathwaysOf);
     const ordered = [ ...pathways.filter(p => p.id === DEFAULT_PATHWAY_ID), ...pathways.filter(p => p.id !== DEFAULT_PATHWAY_ID) ];
-    const seen = new Map<string, IStage>();
+    const seen = new Map<string, ICatalogStage>();
 
-    for (const stage of ordered.flatMap(p => p.stages)) {
-        if (!seen.has(stage.id)) {
-            seen.set(stage.id, stage);
+    for (const { id } of ordered.flatMap(p => p.stages)) {
+        if (!seen.has(id)) {
+            seen.set(id, { id, name: catalogName(layout, id) ?? id });
         }
     }
 
@@ -152,7 +168,7 @@ export function allStages(layout: ILayout): IStage[] {
  * @param {Object[]} encounters - The encounters, with the pathway each follows and the stage it is in.
  * @returns {Object[]} Each such stage, with how many open encounters it holds, in order of first appearance.
  */
-export function strandedStages(layout: ILayout, encounters: { pathway: string; stage: string; }[]): { count: number; stage: string; }[] {
+export function strandedStages(layout: Pick<ILayout, 'centers'>, encounters: { pathway: string; stage: string; }[]): { count: number; stage: string; }[] {
     const counts = new Map<string, number>();
 
     for (const e of encounters) {

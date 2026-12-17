@@ -68,10 +68,12 @@ function screenEntry<T extends { encounterId: string; }>(service: CoordinatorSer
     return {
         ...entry,
         appointmentTime: encounter?.appointmentTime,
+        center: encounter?.center,
         clinic: encounter?.clinic,
         doctor: encounter?.doctor,
         history: encounter?.history,
         hn: encounter?.hn,
+        pathway: encounter?.pathway,
 
         // Where the encounter can go: its next stage is not the next column when its pathway skips one.
         pathwayStages: service.pathwayStages(encounter?.pathway ?? ''),
@@ -427,6 +429,7 @@ export function createScreenRoutes({ act, screen, service, sso }: {
                 const recent = Date.now() - 2 * 60_000;
 
                 send(res, 200, {
+                    centers: service.centers(),
                     clinics: service.clinics(),
                     coordinator,
                     examination: {
