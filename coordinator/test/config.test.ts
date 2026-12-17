@@ -188,6 +188,14 @@ describe('the settings', () => {
         assert.doesNotThrow(() => loadConfig(env()));
     });
 
+    it('refuses a bad session length at start-up for a screen with only the hospital issuer\'s way in', () => {
+        const issuerOnly = { COORDINATOR_ISSUER_KEYS: 'kid=key.pem' };
+
+        assert.equal(loadConfig(env(issuerOnly)).sessions?.sessionTtlMs, 12 * 60 * 60 * 1000);
+        assert.throws(() => loadConfig(env({ ...issuerOnly, COORDINATOR_SCREEN_SESSION_HOURS: '0' })), /COORDINATOR_SCREEN_SESSION_HOURS/u);
+        assert.equal(loadConfig(env()).sessions, undefined);
+    });
+
     it('turn the video player on with its URL, secret, marker and the base URL of the videos', () => {
         const config = loadConfig(env({
             COORDINATOR_VIDEO_BASE_URL: 'https://meet.example/',

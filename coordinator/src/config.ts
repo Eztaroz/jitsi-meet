@@ -92,6 +92,12 @@ export interface IConfig {
      */
     sso?: { authMedPsu: IAuthMedPsuConfig; sessionKey: Buffer | string; sessionTtlMs: number; };
 
+    /**
+     * The screen's session tokens, when there is a way in to the screen (AuthMedPSU or the hospital issuer): read here so
+     * that a wrong `COORDINATOR_SCREEN_SESSION_HOURS` refuses the start-up, whichever way in is set.
+     */
+    sessions?: { sessionKey: Buffer | string; sessionTtlMs: number; };
+
     /** The IANA time zone whose midnight closes the day's encounters. */
     timeZone: string;
 
@@ -376,6 +382,8 @@ function buildConfig(env: NodeJS.ProcessEnv): IConfig {
             privateKey: readFileSync(required(env, 'COORDINATOR_SIGNING_KEY_FILE'), 'utf8')
         },
         ...env.COORDINATOR_AUTHMEDPSU_CLIENT_ID?.trim() ? { sso: ssoConfig(env, required(env, 'COORDINATOR_API_SECRET')) } : {},
+        ...env.COORDINATOR_AUTHMEDPSU_CLIENT_ID?.trim() || env.COORDINATOR_ISSUER_KEYS?.trim()
+            ? { sessions: sessionConfig(env, required(env, 'COORDINATOR_API_SECRET')) } : {},
         workerSecretsFile
     };
 }
