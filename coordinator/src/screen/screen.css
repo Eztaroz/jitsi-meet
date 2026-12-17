@@ -680,6 +680,22 @@ button.uq-join { min-height: 2.2rem; padding: .15rem .8rem; }
 .step.outside .step-pick { border-style: dashed; color: var(--faint); }
 .outside-stations { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; }
 
+/* A control the role may not use (Acting): in place, greyed, with a lock; pressing it says what the role lacks. */
+.locked { cursor: not-allowed; filter: grayscale(1); opacity: .55; }
+.locked::after {
+    background:
+        linear-gradient(currentColor, currentColor) 0 100% / 100% 58% no-repeat,
+        radial-gradient(circle at 50% 100%, transparent 0 .16em, currentColor .17em .27em, transparent .28em) 0 0 / 100% 50% no-repeat;
+    content: "";
+    display: inline-block;
+    height: .9em;
+    margin-inline-start: .4em;
+    vertical-align: -.1em;
+    width: .7em;
+}
+.lane-acting { color: var(--faint); font-size: .7rem; font-weight: 500; white-space: nowrap; }
+.queue.outside .lane-acting, .lane-acting[hidden] { display: none; }
+
 .doctor-group, .group-body { display: flex; flex-direction: column; gap: .6rem; }
 .doctor-group h4 { align-items: center; color: var(--muted); display: flex; font-size: .88rem; font-weight: 600; gap: .4rem; }
 .doctor-group h4 span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -790,7 +806,7 @@ button.sheet-hn { font-size: 1.6rem; font-weight: 700; line-height: 1.3; }
 .sheet-alert { align-items: flex-start; border-radius: var(--radius-sm); display: flex; font-size: .92rem; font-weight: 600; gap: .5rem; padding: .5rem .75rem; }
 .sheet-alert .i { flex: none; height: 1.1rem; margin-top: .15rem; width: 1.1rem; }
 .sheet-alert[data-kind='unrecorded'] { background: var(--danger-soft); color: var(--danger); }
-.sheet-alert[data-kind='not-in-room'] { background: var(--warn-soft); color: var(--warn); }
+.sheet-alert[data-kind='not-in-room'], .sheet-alert[data-kind='locked'] { background: var(--warn-soft); color: var(--warn); }
 
 /* The wait against the limit, in the tier's colour; the words carry the same news. */
 .meter {

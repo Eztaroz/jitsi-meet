@@ -36,7 +36,7 @@ export function coveredEntries<T extends { encounterId: string; }>(entries: read
  * @param {string[]} centers - Every center's id.
  * @returns {boolean}
  */
-function seesUnqueued(room: IRoom, appointments: readonly ITelemedState[], view: Viewing,
+export function seesUnqueued(room: IRoom, appointments: readonly ITelemedState[], view: Viewing,
         centerOfClinic: (clinic: string) => string | undefined, centers: readonly string[]): boolean {
     const own = appointments.filter(a => sameRoom(a.hn, room.name));
 

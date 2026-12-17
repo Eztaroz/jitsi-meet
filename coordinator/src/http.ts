@@ -33,14 +33,35 @@ export function send(res: ServerResponse, status: number, body: unknown) {
     res.end(JSON.stringify(body));
 }
 
+/** The bodies read already: a body is read once, and what asks for it again, such as an access check, gets the same. */
+const BODIES = new WeakMap<IncomingMessage, Promise<unknown>>();
+
 /**
- * Reads a JSON request body.
+ * Reads a JSON request body. Asked again of the same request, it answers (or refuses) as it did the first time.
  *
  * @param {IncomingMessage} req - The request.
  * @param {number} [maxBytes] - How large a body is read.
  * @returns {Promise<unknown>}
  */
-export async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
+export function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
+    let body = BODIES.get(req);
+
+    if (!body) {
+        body = readBody(req, maxBytes);
+        BODIES.set(req, body);
+    }
+
+    return body;
+}
+
+/**
+ * Reads a JSON request body off the request's stream.
+ *
+ * @param {IncomingMessage} req - The request.
+ * @param {number} maxBytes - How large a body is read.
+ * @returns {Promise<unknown>}
+ */
+async function readBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
     const chunks: Buffer[] = [];
     let size = 0;
 

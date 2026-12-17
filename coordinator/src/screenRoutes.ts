@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 
+import { actingRefusal } from './actingGuard.ts';
 import { inRole } from './actingRole.ts';
 import { AuthMedPsuError, type IAuthMedPsuConfig, authorizeUrl, newPkce, signedInUser } from './authMedPsu.ts';
 import type { CoordinatorService } from './coordinatorService.ts';
@@ -549,6 +550,21 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
 
                         return;
                     }
+                }
+                // Within Viewing but beyond Acting, an action is refused before its own checks (ADR 0030).
+                const refusal = await actingRefusal({ method: req.method ?? 'GET', req, role, route, service, view });
+
+                if (refusal?.error === 'unknown_room') {
+                    log.warn('access refused', { code: 'unknown_room', role: role.id, route, staffId: coordinator.id });
+                    send(res, 404, { error: 'unknown_room' });
+
+                    return;
+                }
+                if (refusal) {
+                    log.warn('access refused', { code: 'not_acting', role: role.id, route, staffId: coordinator.id });
+                    send(res, 403, { ...refusal.missing, error: 'not_acting', role: role.id });
+
+                    return;
                 }
                 if (route === '/state' && req.method === 'GET') {
                     const rooms = await service.rooms();

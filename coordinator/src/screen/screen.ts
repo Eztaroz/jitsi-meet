@@ -204,6 +204,9 @@
         open: boolean;
         stages?: string[];
 
+        /** For a lounge, its station's id. */
+        station?: string;
+
         /** For a patient in their room with no encounter, how long the service has seen them so. */
         unqueuedSeconds?: number;
 
@@ -377,6 +380,9 @@
 
     /** A coordinator role (ADR 0030). */
     interface IRole { acting: IRoleScope; id: string; name: string; viewing: IRoleScope; }
+
+    /** What a role lacks of Acting: the center and stage it would need. */
+    interface ILack { center?: string; stage?: string; }
 
     interface IState {
         centers?: ICenterNames[];
@@ -1479,6 +1485,211 @@
     }
 
     /**
+     * Whether the role's Acting lists a stage in a center: whether it may act on what is there.
+     *
+     * @param {string|undefined} center - The center's id.
+     * @param {string} stage - The stage's id.
+     * @returns {boolean}
+     */
+    function actsOn(center: string | undefined, stage: string): boolean {
+        return !ROLE || (center !== undefined && ROLE.acting.centers.includes(center) && ROLE.acting.stages.includes(stage));
+    }
+
+    /**
+     * The center of a clinic; of the first center for no clinic, as the service starts such an encounter there.
+     *
+     * @param {string} [clinic] - The clinic's id.
+     * @returns {string|undefined}
+     */
+    function centerOfClinic(clinic?: string): string | undefined {
+        return clinic ? latest?.clinics.find(c => c.id === clinic)?.center : CENTER_LIST[0]?.id;
+    }
+
+    /**
+     * The clinics a patient in no queue can be queued at: those whose center the role acts on `waiting` in.
+     *
+     * @returns {Object[]}
+     */
+    function queueClinics(): IClinic[] {
+        return (latest?.clinics ?? []).filter(c => actsOn(c.center, 'waiting'));
+    }
+
+    /**
+     * Finds an open encounter on the board.
+     *
+     * @param {Function} matches - Whether an entry is the one.
+     * @returns {Object|undefined} The entry and the stage it is in.
+     */
+    function findOpen(matches: (entry: IQueueEntry) => boolean): { entry: IQueueEntry; stage: string; } | undefined {
+        for (const [ stage, entries ] of Object.entries(latest?.queues ?? {})) {
+            const entry = entries.find(matches);
+
+            if (entry) {
+                return { entry, stage };
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * What a role lacks of Acting at a patient's room or a station's lounge, when it lacks something.
+     *
+     * @param {string} name - The room's name.
+     * @returns {Object|undefined}
+     */
+    function roomLack(name: string): ILack | undefined {
+        const room = latest?.rooms.find(r => r.name.toLowerCase() === name.toLowerCase());
+
+        if (!room) {
+            return undefined;
+        }
+        if (room.kind === 'lounge') {
+            const center = latest?.centers?.find(c => c.stations.some(st => st.id === room.station))?.id;
+            const stages = room.stages ?? [];
+
+            return actsOn(center, stages.find(st => actsOn(center, st)) ?? '') ? undefined : { center, stage: stages[0] };
+        }
+
+        const found = room.encounterId ? findOpen(e => e.encounterId === room.encounterId) : undefined;
+
+        if (found) {
+            const center = found.entry.center ?? centerOfClinic(found.entry.clinic);
+
+            return actsOn(center, found.stage) ? undefined : { center, stage: found.stage };
+        }
+
+        // No encounter yet: `waiting` in some center.
+        return CENTER_LIST.some(c => actsOn(c.id, 'waiting')) ? undefined : { stage: 'waiting' };
+    }
+
+    /**
+     * What a control needs of the role's Acting, said as a kind and what it concerns, and what the role lacks of it: the
+     * same rules as the service's, so that the screen locks the controls the service would refuse (ADR 0030).
+     *
+     * `enc:<id>`: an open encounter, its center and current stage. `done:<id>`: reopening, `done` in its center.
+     * `queue:`: starting an encounter, `waiting` where there is a clinic to queue at. `room:<name>`: a room.
+     * `move:<from>|<to>`: both ends. `bypass:`: every center.
+     *
+     * @param {string} need - The need.
+     * @returns {Object|undefined} Nothing when the role may, or when the screen does not know enough to say.
+     */
+    function lackOf(need: string): ILack | undefined {
+        if (!ROLE || !latest) {
+            return undefined;
+        }
+
+        const at = need.indexOf(':');
+        const kind = need.slice(0, at);
+        const arg = need.slice(at + 1);
+
+        if (kind === 'enc') {
+            const found = findOpen(e => e.encounterId === arg);
+            const center = found && (found.entry.center ?? centerOfClinic(found.entry.clinic));
+
+            return !found || actsOn(center, found.stage) ? undefined : { center, stage: found.stage };
+        }
+        if (kind === 'done') {
+            const found = latest.done?.find(d => d.encounterId === arg);
+            const center = found && centerOfClinic(found.clinic);
+
+            return !found || actsOn(center, 'done') ? undefined : { center, stage: 'done' };
+        }
+        if (kind === 'queue') {
+            const clinics = latest.clinics;
+
+            return (clinics.length ? queueClinics().length : actsOn(centerOfClinic(), 'waiting'))
+                ? undefined : { center: clinics.length ? undefined : centerOfClinic(), stage: 'waiting' };
+        }
+        if (kind === 'room') {
+            return roomLack(arg);
+        }
+        if (kind === 'move') {
+            const [ from, to ] = arg.split('|');
+
+            return (from ? roomLack(from) : undefined) ?? (to ? roomLack(to) : undefined);
+        }
+        if (kind === 'bypass') {
+            const missing = CENTER_LIST.find(c => !ROLE?.acting.centers.includes(c.id));
+
+            return missing ? { center: missing.id } : undefined;
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Says in words what a role lacks.
+     *
+     * @param {Object} lack - What it lacks.
+     * @returns {string}
+     */
+    function lackText(lack: ILack): string {
+        const stage = lack.stage ? `ขั้น “${STAGE_NAMES[lack.stage] ?? lack.stage}”` : '';
+        const center = lack.center ? `ศูนย์ “${CENTER_NAMES[lack.center] ?? lack.center}”` : '';
+
+        return `บทบาท “${ROLE?.name ?? ''}” ไม่มีสิทธิ์ดำเนินการ${stage || center ? ` ที่${[ stage, center ].filter(Boolean).join(' ใน')}` : ''}`;
+    }
+
+    /**
+     * Marks a control with what it needs of the role's Acting. One the role lacks stays in place, greyed with a lock, and
+     * pressing it says why.
+     *
+     * @param {HTMLElement} node - The control.
+     * @param {string} need - The need, as `lackOf` has it.
+     * @returns {HTMLElement} The control.
+     */
+    function needs<T extends HTMLElement>(node: T, need: string): T {
+        node.dataset.need = need;
+        node.dataset.title = node.title;
+        lockControl(node);
+
+        return node;
+    }
+
+    /**
+     * Greys a control, with a lock, while its role lacks what it needs; brings it back when it does not.
+     *
+     * @param {HTMLElement} node - The control.
+     * @returns {void}
+     */
+    function lockControl(node: HTMLElement): void {
+        const lack = lackOf(node.dataset.need ?? '');
+        const was = node.classList.contains('locked');
+
+        // The lock itself is drawn by the stylesheet, on the class.
+        node.classList.toggle('locked', Boolean(lack));
+        if (lack) {
+            node.setAttribute('aria-disabled', 'true');
+            node.title = lackText(lack);
+        } else if (was) {
+            node.removeAttribute('aria-disabled');
+            node.title = node.dataset.title ?? '';
+        }
+    }
+
+    /**
+     * Brings every marked control up to date with the role's Acting and the board as it is now.
+     *
+     * @returns {void}
+     */
+    function lockControls(): void {
+        document.querySelectorAll<HTMLElement>('[data-need]').forEach(lockControl);
+    }
+
+    // A locked control is pressed in place: the press says what the role lacks, and goes no further.
+    document.addEventListener('click', event => {
+        const node = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-need]');
+        const lack = node && lackOf(node.dataset.need ?? '');
+
+        if (lack) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            say(lackText(lack), 'warn');
+        }
+    }, true);
+
+    /**
      * The tier a wait falls in.
      *
      * @param {number} seconds - How long.
@@ -1808,7 +2019,7 @@
     function createUnqueued(hn: string): HTMLElement {
         const card = el('div', undefined, 'uq-card');
         const wait = el('span', undefined, 'uq-wait');
-        const go = button('เข้าคิว', 'uq-go primary', 'arrow');
+        const go = needs(button('เข้าคิว', 'uq-go primary', 'arrow'), 'queue:');
 
         card.dataset.hn = hn;
         wait.append(icon('clock'), el('span', undefined, 'wait'));
@@ -1834,7 +2045,8 @@
         choice.setAttribute('role', 'group');
         choice.setAttribute('aria-label', `เลือกคลินิกของ HN ${hn}`);
         go.addEventListener('click', () => {
-            const clinics = latest?.clinics ?? [];
+            // Only the clinics whose center the role acts on `waiting` in are offered.
+            const clinics = latest?.clinics.length ? queueClinics() : [];
 
             if (clinics.length < 2) {
                 queuePatient(hn, clinics[0], go);
@@ -1867,7 +2079,7 @@
      */
     function drawClinicChoice(action: HTMLElement, hn: string, go: HTMLButtonElement): void {
         const choice = action.querySelector('.uq-clinics') as HTMLElement;
-        const clinics = latest?.clinics ?? [];
+        const clinics = queueClinics();
 
         if (!changed(choice, clinics)) {
             return;
@@ -2289,6 +2501,7 @@
             column.title = outside ? `${name}: อยู่นอกบทบาทนี้` : entries.length ? '' : `${name}: ไม่มีผู้ป่วย`;
             setText(column.querySelector('.stage-name') as Element, name);
             setText(column.querySelector('h3 .count') as Element, String(entries.length));
+            drawLaneActing(column, id);
             updateColumnStats(column.querySelector('.col-stats') as HTMLElement, entries,
                 teams.filter(team => team.stages.includes(id)), rooms);
             if (id === 'examination') {
@@ -2333,6 +2546,7 @@
         fold.setAttribute('aria-expanded', String(!folded && entries.length > 0));
         fold.title = outside ? 'อยู่นอกบทบาทนี้' : folded ? 'กดเพื่อดูรายการที่เสร็จสิ้นวันนี้' : entries.length ? 'กดเพื่อย่อช่องนี้' : '';
         setText(column.querySelector('h3 .count') as Element, String(entries.length));
+        drawLaneActing(column, 'done');
         arrange(body, entries.map(d => {
             const card = kept(doneNodes, d.encounterId, () => createDoneCard(d));
 
@@ -2366,7 +2580,7 @@
             }
         });
         title.appendChild(el('span', undefined, 'tile')).appendChild(icon('check'));
-        title.append(fold, el('span', undefined, 'count'));
+        title.append(fold, el('span', undefined, 'count'), el('span', undefined, 'lane-acting'));
         column.append(title, createOutsideNote(), el('div', undefined, 'col-body'));
 
         return column;
@@ -2534,7 +2748,7 @@
         const block = reopenBlock(done);
         const place = reopenPlace(done);
 
-        if (changed(sheet, [ done, block, place, reopenAsk, CLINIC_NAMES ])) {
+        if (changed(sheet, [ done, block, place, reopenAsk, CLINIC_NAMES, ROLE?.acting ])) {
             fillDoneSheet(sheet, done, block, place);
         }
         doneNodes.forEach((card, key) => {
@@ -2591,7 +2805,19 @@
         const foot = sheet.querySelector('.sheet-foot') as HTMLElement;
         const where = (stage: string) => STAGE_NAMES[stage] ?? stage;
 
+        const lack = lackOf(`done:${done.encounterId}`);
+
         alerts.textContent = '';
+
+        // Reopening needs Acting on `done` in the encounter's center.
+        if (lack) {
+            const alert = el('div', undefined, 'sheet-alert');
+
+            alert.dataset.kind = 'locked';
+            alert.setAttribute('role', 'alert');
+            alert.append(icon('lock'), el('span', `${lackText(lack)}: เปิดกลับไม่ได้`));
+            alerts.appendChild(alert);
+        }
         if (block) {
             const alert = el('div', undefined, 'sheet-alert');
             const words = el('span', block.text);
@@ -2709,7 +2935,8 @@
             return;
         }
 
-        const go = button(`เปิดกลับไป ${where(done.stageBefore)}`, 'stage-go primary reopen-go', 'swap');
+        const go = needs(button(`เปิดกลับไป ${where(done.stageBefore)}`, 'stage-go primary reopen-go', 'swap'),
+            `done:${done.encounterId}`);
 
         go.addEventListener('click', () => {
             reopenAsk = true;
@@ -2790,6 +3017,25 @@
     }
 
     /**
+     * Says on a lane the role sees what it may not do there: "view only" where it acts in no center, "some centers" where
+     * it acts in some of those it views (ADR 0030).
+     *
+     * @param {HTMLElement} column - The lane.
+     * @param {string} stage - Its stage.
+     * @returns {void}
+     */
+    function drawLaneActing(column: HTMLElement, stage: string): void {
+        const note = column.querySelector('.lane-acting') as HTMLElement;
+        const viewed = ROLE?.viewing.centers ?? [];
+        const acts = ROLE?.acting.stages.includes(stage) ? ROLE.acting.centers.filter(c => viewed.includes(c)) : viewed;
+        const text = !ROLE || !seesStage(stage) ? '' : !acts.length ? 'ดูอย่างเดียว' : acts.length < viewed.length ? 'บางศูนย์' : '';
+
+        setText(note, text);
+        note.hidden = !text;
+        note.title = text === 'ดูอย่างเดียว' ? 'บทบาทนี้ทำอะไรในขั้นนี้ไม่ได้' : text ? 'บทบาทนี้ทำได้เฉพาะบางศูนย์ในขั้นนี้' : '';
+    }
+
+    /**
      * Makes what a lane beyond the role's Viewing says: a lock and "outside the role". Only such a lane shows it.
      *
      * @returns {HTMLElement}
@@ -2817,7 +3063,7 @@
         column.id = `queue-${id}`;
         column.dataset.stage = id;
         title.appendChild(el('span', undefined, 'tile')).appendChild(icon(iconName));
-        title.append(el('span', name, 'stage-name'), el('span', undefined, 'count'));
+        title.append(el('span', name, 'stage-name'), el('span', undefined, 'count'), el('span', undefined, 'lane-acting'));
         column.append(title, createOutsideNote(), createColumnStats(), el('div', undefined, 'col-body'));
 
         return column;
@@ -2897,7 +3143,7 @@
         });
         const end = el('span', undefined, 'card-end');
 
-        end.append(wait, joinButton(entry.hn || '', 'card-join', true), go);
+        end.append(wait, joinButton(entry.hn || '', 'card-join', true), needs(go, `enc:${entry.encounterId}`));
         line.append(el('span', undefined, 'position'), hn, end);
         face.append(open, line, el('div', undefined, 'card-badges'));
         ticket.appendChild(face);
@@ -3187,6 +3433,8 @@
         title.append(el('span', 'ผู้ป่วย HN', 'sheet-eyebrow'), hn);
         top.append(title, joinButton(entry.hn || '', 'sheet-join secondary'), close);
         head.append(top, el('div', undefined, 'sheet-alerts'), createMeter(), el('dl', undefined, 'facts'));
+        needs(go, `enc:${entry.encounterId}`);
+        needs(done, `enc:${entry.encounterId}`);
 
         // The second click of a double click would send the patient on twice.
         go.addEventListener('click', event => {
@@ -3256,7 +3504,12 @@
     function drawRoomAlerts(box: HTMLElement, entry: IQueueEntry): void {
         const { notInRoom, unrecorded } = roomTroubles(entry);
         const alerts: { icon: string; kind: string; text: string; }[] = [];
+        const lack = lackOf(`enc:${entry.encounterId}`);
 
+        // Without Acting on its center and stage the panel is to be read only, and every control in it is locked.
+        if (lack) {
+            alerts.push({ icon: 'lock', kind: 'locked', text: `${lackText(lack)}: ดูได้อย่างเดียว ปุ่มทั้งหมดในหน้านี้ถูกล็อก` });
+        }
         if (unrecorded) {
             alerts.push({ icon: 'recoff', kind: 'unrecorded', text: `ห้องนี้${UNRECORDED}: ${UNRECORDED_HINT}` });
         }
@@ -3473,6 +3726,7 @@
                 step.setAttribute('aria-current', 'step');
             } else {
                 row.setAttribute('type', 'button');
+                needs(row, `enc:${entry.encounterId}`);
                 row.addEventListener('click', () => {
                     sheet.dataset.target = id;
                     updateStepper(sheet);
@@ -3558,6 +3812,8 @@
             input.value = '';
             setDoctor(entry, doctor || null, set);
         });
+        needs(set, `enc:${entry.encounterId}`);
+        needs(input, `enc:${entry.encounterId}`);
         other.append(input, set);
         section.append(el('div', undefined, 'doctor-chips'), other);
 
@@ -3604,6 +3860,7 @@
 
         chip.type = 'button';
         chip.dataset.doctor = id;
+        needs(chip, `enc:${entry.encounterId}`);
         chip.addEventListener('click', () => {
             if (chip.getAttribute('aria-pressed') !== 'true') {
                 setDoctor(entry, id || null, chip);
@@ -3624,6 +3881,7 @@
         const now = el('div', undefined, 'sheet-item video-stage');
         const toggle = button('', 'video-toggle secondary', 'play');
 
+        needs(toggle, `enc:${entry.encounterId}`);
         toggle.addEventListener('click', () => toggleVideo(entry, PLAYING_VIDEOS.has(entry.encounterId), toggle));
         now.append(el('span', undefined, 'sheet-item-name video-now'), toggle);
 
@@ -3662,6 +3920,8 @@
                 choose.dataset.video = video.id;
                 choose.title = 'ตั้งเป็นวิดีโอของขั้นนี้สำหรับผู้ป่วยรายนี้';
                 choose.setAttribute('aria-label', `ตั้ง ${video.title} เป็นวิดีโอของขั้นนี้`);
+                needs(choose, `enc:${entry.encounterId}`);
+                needs(play, `enc:${entry.encounterId}`);
                 choose.addEventListener('click', () => chooseVideo(entry, stage, video.id, choose));
                 play.dataset.video = video.id;
                 play.setAttribute('aria-label', `เล่น ${video.title}`);
@@ -3728,6 +3988,7 @@
             if (catalogue.some(q => q.id === id)) {
                 const send = button(sendings.length ? 'ส่งอีกครั้ง' : 'ส่ง', 'questionnaire-send secondary', 'arrow');
 
+                needs(send, `enc:${entry.encounterId}`);
                 send.setAttribute('aria-label', `ส่งแบบสอบถาม ${title}`);
                 send.addEventListener('click', () => sendQuestionnaire(entry, id, send));
                 row.appendChild(send);
@@ -3861,6 +4122,15 @@
         if (!destination) {
             return;
         }
+
+        // Both ends need Acting: the room they are in, and the one they go to.
+        const lack = lackOf(`move:${room}|${destination}`);
+
+        if (lack) {
+            say(lackText(lack), 'warn');
+
+            return;
+        }
         trigger.disabled = true;
         act('/moves', { from: { endpointId,
             room },
@@ -3949,6 +4219,7 @@
         }
         join.title = 'เข้าห้องของผู้ป่วยในแท็บใหม่';
         join.setAttribute('aria-label', `เข้าห้องของ ${hn} ในแท็บใหม่`);
+        needs(join, `room:${hn}`);
         join.addEventListener('click', event => {
             // The second click of a double click would ask again before the tab has left about:blank.
             if (event.detail < 2) {
@@ -3976,6 +4247,9 @@
                 say('encounter นี้เสร็จสิ้นแล้ว', 'warn');
             } else if (failed(result)) {
                 say('เปลี่ยนขั้นไม่สำเร็จ', 'error');
+            } else if (!seesStage(stage)) {
+                // Sent beyond the role's Viewing, the card leaves the board: the next state has nothing of it.
+                say(`ส่ง ${hn} ไปขั้น “${STAGE_NAMES[stage] ?? stage}” แล้ว การ์ดออกจากบอร์ดนี้เพราะขั้นนั้นอยู่นอกบทบาท “${ROLE?.name ?? ''}”`, 'ok');
             } else if (stage === 'done') {
                 say(`${hn} เสร็จสิ้นแล้ว`, 'ok');
             } else {
@@ -4206,7 +4480,7 @@
         const key = `move|${room.name}|${o.endpointId}`;
         const controls = el('div', undefined, 'move');
         const pick = el('select', undefined, 'move-to');
-        const go = button('ย้าย', 'move-go primary', 'arrow');
+        const go = needs(button('ย้าย', 'move-go primary', 'arrow'), `move:${room.name}|`);
 
         // A patient's room that is in no list can be named by its HN; the service refuses it while it is closed.
         const typed = el('input', undefined, 'move-hn');
@@ -4801,6 +5075,7 @@
             closeDetail();
         }
     });
+    $('nhso-toggle').dataset.need = 'bypass:';
     $('nhso-toggle').addEventListener('click', () => {
         const cancel = Boolean(bypass);
         const sure = cancel
@@ -5156,6 +5431,7 @@
                         drawRooms(state.rooms, state.moves);
                     }
                     drawOutcomes(state.moves);
+                    lockControls();
 
                     // After the rooms, which tell the movers' names.
                     drawMoves(state.moves, now);
