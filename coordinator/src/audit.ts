@@ -53,7 +53,7 @@ export interface IAuditEntry {
     /** `system` for the hospital's system, or a coordinator's verified identity id. */
     issuer: string;
     kind: 'account' | 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'layout' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
-        | 'questionnaire_sent' | 'stage' | 'survey_export' | 'video';
+        | 'questionnaire_sent' | 'reopen' | 'stage' | 'survey_export' | 'video';
 
     /** For an export of the NHSO bypass days, its last day, as `YYYY-MM-DD`. */
     lastDay?: string;
@@ -168,6 +168,23 @@ export function stageEntry({ at, encounterId, from, issuer, outcome, reason, to 
     to: Stage;
 }): IAuditEntry {
     return { at, encounterId, from, issuer, kind: 'stage', outcome, reason, to };
+}
+
+/**
+ * The entry of a reopening, or of its refusal: who reopened which encounter, and the stage it went back to.
+ *
+ * @param {Object} options - Options.
+ * @returns {IAuditEntry}
+ */
+export function reopenEntry({ at, encounterId, issuer, outcome, reason, to }: {
+    at: Date;
+    encounterId: string;
+    issuer: string;
+    outcome: 'ok' | 'refused';
+    reason?: string;
+    to?: Stage;
+}): IAuditEntry {
+    return { at, encounterId, issuer, kind: 'reopen', outcome, reason, to };
 }
 
 /**

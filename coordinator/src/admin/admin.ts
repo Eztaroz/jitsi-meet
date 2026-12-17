@@ -13,6 +13,22 @@
         who: string;
     }
 
+    /** An account as the Accounts tab lists it. */
+    interface IAccount {
+        administrator: boolean;
+        lastChange: { action: IHistoryEntry['action']; at: string; who: string; } | null;
+        name: string | null;
+        roles: string[];
+        signedInAt: string | null;
+        staffId: string;
+    }
+
+    /** An account as its drawer reads it. */
+    interface IAccountDetail extends IAccount {
+        history: IHistoryEntry[];
+        lastAdministrator: boolean;
+    }
+
     interface IAccountState {
         administrator: boolean;
         name?: string;
@@ -33,6 +49,13 @@
         admin: 'ตั้งเป็นผู้ดูแลระบบ',
         remove: 'ลบบัญชี',
         unadmin: 'ถอนสิทธิ์ผู้ดูแลระบบ'
+    };
+
+    /** Why adding, switching or removing an account is refused, in words. */
+    const ACCOUNT_REFUSALS: Record<string, string> = {
+        account_exists: 'รหัสพนักงานนี้มีบัญชีอยู่แล้ว',
+        last_administrator: 'นี่คือผู้ดูแลระบบคนสุดท้าย ต้องมีผู้ดูแลระบบอย่างน้อยหนึ่งคน',
+        malformed_staff_id: 'รหัสพนักงานใช้ไม่ได้ ใช้ได้เฉพาะตัวอักษร ตัวเลข จุด ขีดกลาง และขีดล่าง ยาวไม่เกิน 64 ตัว'
     };
 
     const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -57,9 +80,11 @@
      * Asks the admin API.
      *
      * @param {string} path - The route under `admin/api`.
-     * @returns {Promise<Object|undefined>} The body, or nothing when the page was shown refused instead.
+     * @param {string} method - The method.
+     * @param {Object} [payload] - The JSON body.
+     * @returns {Promise<Object|undefined>} The status and body, or nothing when the page was shown refused instead.
      */
-    async function api<T>(path: string): Promise<T | undefined> {
+    async function call(path: string, method = 'GET', payload?: unknown): Promise<{ body: { error?: string; }; status: number; } | undefined> {
         const token = sessionStorage.getItem(TOKEN_KEY);
 
         if (!token) {
@@ -68,20 +93,39 @@
             return undefined;
         }
 
-        const response = await fetch(`admin/api${path}`, { headers: { Authorization: `Bearer ${token}` } });
+        const response = await fetch(`admin/api${path}`, {
+            body: payload === undefined ? undefined : JSON.stringify(payload),
+            headers: {
+                Authorization: `Bearer ${token}`,
+                ...payload === undefined ? {} : { 'Content-Type': 'application/json' }
+            },
+            method
+        });
+        const body = await response.json().catch(() => ({})) as { error?: string; };
 
         if (response.status === 401 || response.status === 403) {
-            const body = await response.json().catch(() => ({})) as { error?: string; };
-
             showRefused(REFUSALS[body.error ?? ''] ?? 'เข้าหน้านี้ไม่ได้');
 
             return undefined;
         }
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
+
+        return { body, status: response.status };
+    }
+
+    /**
+     * Reads from the admin API.
+     *
+     * @param {string} path - The route under `admin/api`.
+     * @returns {Promise<Object|undefined>} The body, or nothing when the page was shown refused instead.
+     */
+    async function api<T>(path: string): Promise<T | undefined> {
+        const result = await call(path);
+
+        if (result && result.status >= 400) {
+            throw new Error(`HTTP ${result.status}`);
         }
 
-        return await response.json() as T;
+        return result?.body as T | undefined;
     }
 
     /**
@@ -133,7 +177,7 @@
 
                 tr.append(
                     cell(new Date(entry.at).toLocaleString('th-TH'), 'when'),
-                    cell(entry.who === 'command-line' ? 'บรรทัดคำสั่ง' : entry.who, 'who'),
+                    cell(whoName(entry.who), 'who'),
                     cell(`${ACTIONS[entry.action] ?? entry.action} ${entry.target}`, 'what'),
                     cell(describeState(entry.before), 'state'),
                     cell(describeState(entry.after), 'state')
@@ -152,7 +196,295 @@
     }
 
     /**
-     * Opens a tab. Only History works yet; the others say they are coming.
+     * Names who made a change.
+     *
+     * @param {string} who - The issuer.
+     * @returns {string}
+     */
+    function whoName(who: string): string {
+        return who === 'command-line' ? 'บรรทัดคำสั่ง' : who;
+    }
+
+    let me = '';
+    let accounts: IAccount[] = [];
+    let openStaffId: string | undefined;
+
+    /**
+     * Shows a refusal or a failure in an element.
+     *
+     * @param {string} id - The element.
+     * @param {string|undefined} text - What to say; nothing hides it.
+     * @returns {void}
+     */
+    function say(id: string, text?: string): void {
+        $(id).hidden = !text;
+        $(id).textContent = text ?? '';
+    }
+
+    /**
+     * Says when, in a short form; "never" when there is no time.
+     *
+     * @param {string|null} at - When.
+     * @returns {string}
+     */
+    function when(at: string | null): string {
+        return at ? new Date(at).toLocaleString('th-TH') : 'ไม่เคย';
+    }
+
+    /**
+     * Says what the last change of an account was.
+     *
+     * @param {IAccount['lastChange']} change - It.
+     * @returns {string}
+     */
+    function describeChange(change: IAccount['lastChange']): string {
+        return change ? `${ACTIONS[change.action] ?? change.action} · ${whoName(change.who)} · ${when(change.at)}` : '—';
+    }
+
+    /**
+     * Draws the table of accounts, narrowed by the search box.
+     *
+     * @returns {void}
+     */
+    function drawAccounts(): void {
+        const term = ($<HTMLInputElement>('accounts-search').value).trim().toLowerCase();
+        const shown = accounts.filter(a => !term || a.staffId.toLowerCase().includes(term)
+            || (a.name ?? '').toLowerCase().includes(term));
+
+        $('accounts-rows').replaceChildren(...shown.map(a => {
+            const tr = document.createElement('tr');
+            const id = cell('', 'id');
+            const open = document.createElement('button');
+            const admin = cell('');
+
+            tr.dataset.staffId = a.staffId;
+            open.type = 'button';
+            open.textContent = a.staffId;
+            open.addEventListener('click', () => openDrawer(a.staffId));
+            id.append(open);
+            if (a.administrator) {
+                const badge = document.createElement('span');
+
+                badge.className = 'badge';
+                badge.textContent = 'ผู้ดูแลระบบ';
+                admin.append(badge);
+            }
+            tr.append(
+                id,
+                cell(a.name ?? '—'),
+                cell(a.roles.length ? a.roles.join(', ') : '—', 'muted'),
+                admin,
+                cell(when(a.signedInAt), 'when'),
+                cell(describeChange(a.lastChange), 'state')
+            );
+
+            return tr;
+        }));
+        $('accounts-table').hidden = shown.length === 0;
+        $('accounts-none').hidden = shown.length > 0;
+    }
+
+    /**
+     * Reads the accounts from the service and draws them.
+     *
+     * @returns {Promise<void>}
+     */
+    async function loadAccounts(): Promise<void> {
+        say('accounts-error');
+        try {
+            const body = await api<{ accounts: IAccount[]; }>('/accounts');
+
+            if (body) {
+                accounts = body.accounts;
+                drawAccounts();
+            }
+        } catch {
+            say('accounts-error', 'อ่านรายชื่อบัญชีไม่ได้ ลองโหลดใหม่');
+        }
+    }
+
+    /**
+     * Draws an account's drawer.
+     *
+     * @param {IAccountDetail} account - The account, as the service read it.
+     * @returns {void}
+     */
+    function drawDrawer(account: IAccountDetail): void {
+        const own = account.staffId === me;
+
+        openStaffId = account.staffId;
+        $('drawer-title').textContent = account.name ?? account.staffId;
+        $('drawer-staff-id').textContent = account.staffId;
+        $('drawer-signed-in').textContent = when(account.signedInAt);
+        $('drawer-last-change').textContent = describeChange(account.lastChange);
+        $<HTMLInputElement>('drawer-admin').checked = account.administrator;
+        $<HTMLInputElement>('drawer-admin').disabled = account.lastAdministrator;
+        $<HTMLButtonElement>('remove-open').disabled = account.lastAdministrator;
+        say('drawer-last-admin', account.lastAdministrator
+            ? `${own ? 'คุณเป็น' : 'บัญชีนี้เป็น'}ผู้ดูแลระบบคนสุดท้าย จึงถอนสิทธิ์หรือลบบัญชีไม่ได้ ต้องมีผู้ดูแลระบบอย่างน้อยหนึ่งคน`
+            : undefined);
+        $('drawer-self-confirm').hidden = true;
+        $('remove-confirm').hidden = true;
+        $('drawer-history').replaceChildren(...account.history.map(h => {
+            const li = document.createElement('li');
+            const at = document.createElement('span');
+
+            at.className = 'when';
+            at.textContent = `${when(h.at)} · ${whoName(h.who)}`;
+            li.append(at, `${ACTIONS[h.action] ?? h.action}: ${describeState(h.before)} → ${describeState(h.after)}`);
+
+            return li;
+        }));
+        $('drawer-history-none').hidden = account.history.length > 0;
+        $('drawer').hidden = false;
+    }
+
+    /**
+     * Opens the drawer of an account.
+     *
+     * @param {string} staffId - The staff id.
+     * @returns {Promise<void>}
+     */
+    async function openDrawer(staffId: string): Promise<void> {
+        say('drawer-error');
+        try {
+            const account = await api<IAccountDetail>(`/accounts/${encodeURIComponent(staffId)}`);
+
+            if (account) {
+                drawDrawer(account);
+            }
+        } catch {
+            closeDrawer();
+            say('accounts-error', 'อ่านบัญชีนี้ไม่ได้ ลองโหลดใหม่');
+            loadAccounts();
+        }
+    }
+
+    /**
+     * Closes the drawer.
+     *
+     * @returns {void}
+     */
+    function closeDrawer(): void {
+        openStaffId = undefined;
+        $('drawer').hidden = true;
+    }
+
+    /**
+     * Sends a change of the open account and shows what came of it.
+     *
+     * @param {string} method - `PATCH` or `DELETE`.
+     * @param {Object} [payload] - The body.
+     * @returns {Promise<boolean>} Whether it was made.
+     */
+    async function changeOpenAccount(method: string, payload?: unknown): Promise<boolean> {
+        if (!openStaffId) {
+            return false;
+        }
+
+        const staffId = openStaffId;
+        const result = await call(`/accounts/${encodeURIComponent(staffId)}`, method, payload).catch(() => undefined);
+
+        if (!result) {
+            return false;
+        }
+        if (result.status >= 400) {
+            await openDrawer(staffId);
+            say('drawer-error', ACCOUNT_REFUSALS[result.body.error ?? ''] ?? 'ทำรายการไม่สำเร็จ ลองใหม่');
+
+            return false;
+        }
+        await loadAccounts();
+
+        return true;
+    }
+
+    /**
+     * Applies the administrator switch of the open account.
+     *
+     * @param {boolean} administrator - What it is to be.
+     * @returns {Promise<void>}
+     */
+    async function applyAdministrator(administrator: boolean): Promise<void> {
+        say('drawer-error');
+        if (await changeOpenAccount('PATCH', { administrator }) && openStaffId) {
+            await openDrawer(openStaffId);
+        }
+    }
+
+    /**
+     * Wires the Accounts tab: the search, the add form and the drawer.
+     *
+     * @returns {void}
+     */
+    function wireAccounts(): void {
+        $('accounts-search').addEventListener('input', drawAccounts);
+        $('account-add-open').addEventListener('click', () => {
+            $('account-form').hidden = false;
+            $('add-staff-id').focus();
+        });
+        $('add-cancel').addEventListener('click', () => {
+            ($('account-form') as HTMLFormElement).reset();
+            say('add-error');
+            $('account-form').hidden = true;
+        });
+        $('account-form').addEventListener('submit', async event => {
+            event.preventDefault();
+            say('add-error');
+
+            const result = await call('/accounts', 'POST', {
+                administrator: $<HTMLInputElement>('add-admin').checked,
+                name: $<HTMLInputElement>('add-name').value,
+                staffId: $<HTMLInputElement>('add-staff-id').value
+            }).catch(() => undefined);
+
+            if (!result) {
+                return;
+            }
+            if (result.status >= 400) {
+                say('add-error', ACCOUNT_REFUSALS[result.body.error ?? ''] ?? 'เพิ่มบัญชีไม่สำเร็จ ลองใหม่');
+
+                return;
+            }
+            ($('account-form') as HTMLFormElement).reset();
+            $('account-form').hidden = true;
+            await loadAccounts();
+        });
+        $('drawer-close').addEventListener('click', closeDrawer);
+        $('drawer-admin').addEventListener('change', () => {
+            const box = $<HTMLInputElement>('drawer-admin');
+
+            // Taking away one's own flag asks first; the box goes back until the answer is yes.
+            if (!box.checked && openStaffId === me) {
+                box.checked = true;
+                $('drawer-self-confirm').hidden = false;
+
+                return;
+            }
+            applyAdministrator(box.checked);
+        });
+        $('self-yes').addEventListener('click', () => applyAdministrator(false));
+        $('self-no').addEventListener('click', () => {
+            $('drawer-self-confirm').hidden = true;
+        });
+        $('remove-open').addEventListener('click', () => {
+            $('remove-text').textContent = `ลบบัญชี ${openStaffId ?? ''}: เจ้าของบัญชีจะเสียสิทธิ์ใช้หน้าจอผู้ประสานงาน `
+                + 'และถูกปฏิเสธตั้งแต่คำขอถัดไป';
+            $('remove-confirm').hidden = false;
+        });
+        $('remove-no').addEventListener('click', () => {
+            $('remove-confirm').hidden = true;
+        });
+        $('remove-yes').addEventListener('click', async () => {
+            say('drawer-error');
+            if (await changeOpenAccount('DELETE')) {
+                closeDrawer();
+            }
+        });
+    }
+
+    /**
+     * Opens a tab. Only Accounts and History work yet; the others say they are coming.
      *
      * @param {string} name - The tab.
      * @returns {void}
@@ -164,6 +496,12 @@
         document.querySelectorAll<HTMLElement>('.tab-panel').forEach(p => {
             p.hidden = p.id !== `panel-${name}`;
         });
+        if (name !== 'accounts') {
+            closeDrawer();
+        }
+        if (name === 'accounts') {
+            loadAccounts();
+        }
         if (name === 'history') {
             loadHistory();
         }
@@ -175,9 +513,9 @@
      * @returns {Promise<void>}
      */
     async function start(): Promise<void> {
-        const me = await api<{ id: string; name?: string; }>('/me').catch(() => undefined);
+        const self = await api<{ id: string; name?: string; }>('/me').catch(() => undefined);
 
-        if (!me) {
+        if (!self) {
             if (!$('refused').hidden) {
                 return;
             }
@@ -186,19 +524,22 @@
             return;
         }
 
-        const who = me.name || me.id;
+        const who = self.name || self.id;
+
+        me = self.id;
 
         $('refused').hidden = true;
         $('admin').hidden = false;
         $('head').hidden = false;
         $('who-name').textContent = who;
         $('who-avatar').textContent = Array.from(who.trim())[0] ?? '';
-        showTab('history');
+        showTab('accounts');
     }
 
     document.querySelectorAll<HTMLElement>('#tabs button').forEach(b => {
         b.addEventListener('click', () => showTab(b.dataset.tab ?? 'history'));
     });
+    wireAccounts();
     $('history-reload').addEventListener('click', () => loadHistory());
     $('sign-out').addEventListener('click', () => {
         sessionStorage.removeItem(TOKEN_KEY);

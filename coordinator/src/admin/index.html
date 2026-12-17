@@ -50,15 +50,49 @@
 
     <main id="admin" hidden>
         <div id="tabs" class="segmented" role="tablist" aria-label="หมวดของการจัดการระบบ">
-            <button type="button" role="tab" id="tab-accounts" data-tab="accounts" aria-selected="false" aria-controls="panel-accounts">บัญชี</button>
+            <button type="button" role="tab" id="tab-accounts" data-tab="accounts" aria-selected="true" aria-controls="panel-accounts">บัญชี</button>
             <button type="button" role="tab" id="tab-roles" data-tab="roles" aria-selected="false" aria-controls="panel-roles">บทบาท</button>
             <button type="button" role="tab" id="tab-layout" data-tab="layout" aria-selected="false" aria-controls="panel-layout">ผัง</button>
-            <button type="button" role="tab" id="tab-history" data-tab="history" aria-selected="true" aria-controls="panel-history">ประวัติ</button>
+            <button type="button" role="tab" id="tab-history" data-tab="history" aria-selected="false" aria-controls="panel-history">ประวัติ</button>
         </div>
 
         <section id="panel-accounts" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-accounts" hidden>
-            <h2>บัญชี</h2>
-            <p class="coming">ส่วนนี้กำลังจะมา</p>
+            <div class="section-head">
+                <h2>บัญชีผู้ประสานงาน</h2>
+                <div class="head-actions">
+                    <input id="accounts-search" type="search" placeholder="ค้นหาด้วยรหัสพนักงานหรือชื่อ" aria-label="ค้นหาบัญชี" autocomplete="off">
+                    <button id="account-add-open" type="button">เพิ่มบัญชี</button>
+                </div>
+            </div>
+            <form id="account-form" class="inline-form" hidden>
+                <label>รหัสพนักงาน
+                    <input id="add-staff-id" name="staffId" type="text" required autocomplete="off" spellcheck="false">
+                </label>
+                <label>ชื่อ (ถ้ามี)
+                    <input id="add-name" name="name" type="text" autocomplete="off">
+                </label>
+                <label class="check"><input id="add-admin" name="administrator" type="checkbox"> ผู้ดูแลระบบ</label>
+                <button id="add-submit" type="submit">เพิ่ม</button>
+                <button id="add-cancel" type="button" class="secondary">ยกเลิก</button>
+                <p id="add-error" class="form-error" role="alert" hidden></p>
+            </form>
+            <p id="accounts-error" class="form-error" role="alert" hidden></p>
+            <div class="table-wrap">
+                <table id="accounts-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">รหัสพนักงาน</th>
+                            <th scope="col">ชื่อ</th>
+                            <th scope="col">บทบาท</th>
+                            <th scope="col">ผู้ดูแลระบบ</th>
+                            <th scope="col">เข้าสู่ระบบล่าสุด</th>
+                            <th scope="col">เปลี่ยนแปลงล่าสุด</th>
+                        </tr>
+                    </thead>
+                    <tbody id="accounts-rows"></tbody>
+                </table>
+            </div>
+            <p id="accounts-none" class="empty" hidden>ไม่พบบัญชี</p>
         </section>
         <section id="panel-roles" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-roles" hidden>
             <h2>บทบาท</h2>
@@ -69,7 +103,7 @@
             <p class="coming">ส่วนนี้กำลังจะมา</p>
         </section>
 
-        <section id="panel-history" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-history">
+        <section id="panel-history" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
             <div class="section-head">
                 <h2>ประวัติการเปลี่ยนแปลง</h2>
                 <button id="history-reload" type="button" class="secondary">โหลดใหม่</button>
@@ -91,6 +125,37 @@
             </div>
             <p id="history-none" class="empty" hidden>ยังไม่มีการเปลี่ยนแปลง</p>
         </section>
+
+        <aside id="drawer" class="drawer" role="dialog" aria-labelledby="drawer-title" hidden>
+            <div class="drawer-head">
+                <h2 id="drawer-title"></h2>
+                <button id="drawer-close" type="button" class="ghost" aria-label="ปิด">&times;</button>
+            </div>
+            <dl class="facts">
+                <dt>รหัสพนักงาน</dt><dd id="drawer-staff-id"></dd>
+                <dt>เข้าสู่ระบบล่าสุด</dt><dd id="drawer-signed-in"></dd>
+                <dt>เปลี่ยนแปลงล่าสุด</dt><dd id="drawer-last-change"></dd>
+            </dl>
+            <label class="switch"><input id="drawer-admin" type="checkbox"> <span>ผู้ดูแลระบบ</span></label>
+            <p id="drawer-last-admin" class="note" hidden></p>
+            <div id="drawer-self-confirm" class="confirm" hidden>
+                <p>คุณกำลังถอนสิทธิ์ผู้ดูแลระบบของตัวเอง หลังจากนี้จะเข้าหน้านี้ไม่ได้อีก ต้องการทำต่อหรือไม่</p>
+                <button id="self-yes" type="button" class="danger">ถอนสิทธิ์</button>
+                <button id="self-no" type="button" class="secondary">ไม่ถอน</button>
+            </div>
+            <p id="drawer-error" class="form-error" role="alert" hidden></p>
+            <h3>ประวัติของบัญชีนี้</h3>
+            <ul id="drawer-history" class="drawer-history"></ul>
+            <p id="drawer-history-none" class="empty" hidden>ยังไม่มีการเปลี่ยนแปลง</p>
+            <div class="drawer-foot">
+                <button id="remove-open" type="button" class="danger-outline">ลบบัญชี</button>
+                <div id="remove-confirm" class="confirm" hidden>
+                    <p id="remove-text"></p>
+                    <button id="remove-yes" type="button" class="danger">ลบบัญชี</button>
+                    <button id="remove-no" type="button" class="secondary">ไม่ลบ</button>
+                </div>
+            </div>
+        </aside>
     </main>
 
     <script type="module" src="admin/admin.js"></script>

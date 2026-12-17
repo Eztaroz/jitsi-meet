@@ -152,6 +152,13 @@ export const MIGRATIONS: IMigration[] = [
     },
     {
         id: 8,
+        name: 'who marked an encounter done, kept until it is reopened (ADR 0032)',
+        statements: [
+            'ALTER TABLE encounters ADD COLUMN done_by VARCHAR(255) NULL'
+        ]
+    },
+    {
+        id: 9,
         name: 'the layout: its parts, removed ones kept, and its version (ADR 0029)',
         statements: [
             `CREATE TABLE layout_parts (

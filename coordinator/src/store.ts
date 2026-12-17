@@ -336,7 +336,8 @@ export type ISweepResult = {
 /** A row of the `encounters` table, as either database returns it. */
 export interface IEncounterRow {
     appointment_time: string | null;
-    center: string | null; clinic: string | null; doctor: string | null; history: string | null; hn: string;
+    center: string | null; clinic: string | null; doctor: string | null; done_by: string | null; history: string | null;
+    hn: string;
     id: string; pathway: string | null; questionnaires: string | null; stage: IEncounter['stage'];
     stage_started_at: string | null; started_at: string;
     unfinished: number | null; videos: string | null; visit_number: string | null;
@@ -375,6 +376,7 @@ export function encounterOfRow(r: IEncounterRow): IEncounter {
         ...r.center ? { center: r.center } : {},
         ...r.clinic ? { clinic: r.clinic } : {},
         ...r.doctor ? { doctor: r.doctor } : {},
+        ...r.done_by ? { doneBy: r.done_by } : {},
         ...r.questionnaires ? { questionnaires: readQuestionnaires(r.questionnaires) } : {},
         ...r.unfinished ? { unfinished: true as const } : {},
         ...r.videos ? { videos: JSON.parse(r.videos) as Record<string, string> } : {},
@@ -633,7 +635,7 @@ export class Store implements IStore {
 
         for (const [ name, type ] of [ [ 'stage_started_at', 'TEXT' ], [ 'history', 'TEXT' ], [ 'unfinished', 'INTEGER' ], [ 'pathway', 'TEXT' ],
             [ 'visit_number', 'TEXT' ], [ 'center', 'TEXT' ], [ 'clinic', 'TEXT' ], [ 'doctor', 'TEXT' ],
-            [ 'questionnaires', 'TEXT' ], [ 'videos', 'TEXT' ], [ 'appointment_time', 'TEXT' ] ]) {
+            [ 'questionnaires', 'TEXT' ], [ 'videos', 'TEXT' ], [ 'appointment_time', 'TEXT' ], [ 'done_by', 'TEXT' ] ]) {
             if (!columns.includes(name)) {
                 this._db.exec(`ALTER TABLE encounters ADD COLUMN ${name} ${type}`);
             }
@@ -821,12 +823,13 @@ export class Store implements IStore {
 
             this._db.prepare(`INSERT OR REPLACE INTO encounters
                 (id, hn, stage, started_at, stage_started_at, history, unfinished, pathway, visit_number, center, clinic,
-                    doctor, questionnaires, videos, appointment_time)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+                    doctor, questionnaires, videos, appointment_time, done_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
                 .run(e.id, e.hn, e.stage, e.startedAt.toISOString(), e.stageStartedAt.toISOString(),
                     JSON.stringify(e.history), e.unfinished ? 1 : 0, e.pathway, e.visitNumber ?? null, e.center ?? null,
                     e.clinic ?? null, e.doctor ?? null, e.questionnaires?.length ? JSON.stringify(e.questionnaires) : null,
-                    e.videos && Object.keys(e.videos).length ? JSON.stringify(e.videos) : null, e.appointmentTime ?? null);
+                    e.videos && Object.keys(e.videos).length ? JSON.stringify(e.videos) : null, e.appointmentTime ?? null,
+                    e.doneBy ?? null);
             break;
         }
         case 'move':
