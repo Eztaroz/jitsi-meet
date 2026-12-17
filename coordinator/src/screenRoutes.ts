@@ -145,7 +145,8 @@ function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?:
 export interface IScreenSso {
 
     /** Who may: the coordinator accounts, kept by hand. */
-    accounts: Pick<IStore, 'audit' | 'coordinatorAccount' | 'noteCoordinatorSignIn'>;
+    accounts: Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'audit' | 'coordinatorAccount' | 'coordinatorAccounts'
+        | 'noteCoordinatorSignIn' | 'removeCoordinatorAccount' | 'setCoordinatorAdministrator'>;
     authMedPsu: IAuthMedPsuConfig;
 
     /** The fetch AuthMedPSU is asked with; tests bring their own. */

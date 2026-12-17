@@ -314,6 +314,15 @@ export function screenUrl(): string {
 }
 
 /**
+ * The address of the admin page.
+ *
+ * @returns {string}
+ */
+export function adminUrl(): string {
+    return `${config.coordinator.apiUrl}/admin`;
+}
+
+/**
  * Shows one of the screen's two views to a coordinator who has signed in: what the other holds cannot be seen or used.
  *
  * @param {Participant} screen - The browser the screen is open in.

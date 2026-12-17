@@ -5,7 +5,7 @@ import { type Server, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { runCoordinatorAccounts } from '../src/coordinatorAccounts.ts';
 import { createAdminRoutes } from '../src/adminRoutes.ts';
@@ -29,10 +29,14 @@ describe('the admin page and its API', () => {
     const ask = (route: string, token?: string) =>
         fetch(`${base}/admin/api${route}`, token ? { headers: { authorization: `Bearer ${token}` } } : {});
 
-    before(async () => {
+    /** The service's clock: after everything the command line did at T0, one minute further at each call. */
+    let clock: number;
+
+    beforeEach(async () => {
+        clock = T0.getTime() + (24 * 3600_000);
         store = new Store(mkdtempSync(join(tmpdir(), 'admin-')));
 
-        const handle = createAdminRoutes({ sso: { accounts: store, sessionKey: KEY } });
+        const handle = createAdminRoutes({ now: () => new Date(clock += 60_000), sso: { accounts: store, sessionKey: KEY } });
 
         server = createServer((req, res) => {
             handle(req, res, req.headers.authorization?.replace('Bearer ', '')).catch(error => {
@@ -42,18 +46,12 @@ describe('the admin page and its API', () => {
         });
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
         base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    });
-
-    beforeEach(() => {
-        for (const account of store.coordinatorAccounts()) {
-            store.removeCoordinatorAccount(account.staffId);
-        }
         runCoordinatorAccounts(store, [ 'add', 'admin-1', 'ผู้ดูแล' ], T0);
         runCoordinatorAccounts(store, [ 'admin', 'admin-1' ], T0);
         runCoordinatorAccounts(store, [ 'add', 'plain-1' ], T0);
     });
 
-    after(() => {
+    afterEach(() => {
         server.close();
         store.close();
     });
@@ -179,6 +177,174 @@ describe('the admin page and its API', () => {
             }
         ]);
         assert.ok(entries.every(e => e.action));
+    });
+
+    describe('accounts', () => {
+        /** Sends a change to the admin API as an administrator, unless told otherwise. */
+        const send = (method: string, route: string, body?: unknown, token = session('admin-1')) =>
+            fetch(`${base}/admin/api${route}`, {
+                body: body === undefined ? undefined : JSON.stringify(body),
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                method
+            });
+
+        it('lists every account with its administrator flag, last sign-in and last change', async () => {
+            store.noteCoordinatorSignIn('plain-1', undefined, new Date('2030-01-01T09:00:00Z'));
+
+            const response = await ask('/accounts', session('admin-1'));
+
+            assert.equal(response.status, 200);
+
+            const { accounts } = await response.json() as { accounts: Record<string, unknown>[]; };
+            const admin = accounts.find(a => a.staffId === 'admin-1');
+            const plain = accounts.find(a => a.staffId === 'plain-1');
+
+            assert.equal(accounts.length, 2);
+            assert.equal(admin?.administrator, true);
+            assert.equal(admin?.name, 'ผู้ดูแล');
+            assert.equal(admin?.signedInAt, null);
+            assert.deepEqual(admin?.roles, []);
+            assert.deepEqual(admin?.lastChange, { action: 'admin', at: T0.toISOString(), who: 'command-line' });
+            assert.equal(plain?.administrator, false);
+            assert.equal(plain?.signedInAt, '2030-01-01T09:00:00.000Z');
+        });
+
+        it('refuses a plain coordinator and the hospital issuer\'s token', async () => {
+            assert.equal((await send('GET', '/accounts', undefined, session('plain-1'))).status, 403);
+            assert.equal((await send('POST', '/accounts', { staffId: 'x1' }, session('plain-1'))).status, 403);
+            assert.equal((await send('DELETE', '/accounts/plain-1', undefined, 'garbage')).status, 403);
+        });
+
+        it('adds an account, audited as the administrator who added it, and shows it in History', async () => {
+            const response = await send('POST', '/accounts', { name: ' คนใหม่ ', staffId: ' new-1 ' });
+
+            assert.equal(response.status, 201);
+            assert.equal(store.coordinatorAccount('new-1')?.name, 'คนใหม่');
+            assert.equal(store.coordinatorAccount('new-1')?.administrator, undefined);
+
+            const { entries } = await (await ask('/history', session('admin-1'))).json() as { entries: Record<string, unknown>[]; };
+
+            assert.deepEqual(entries[0], {
+                action: 'add',
+                after: { administrator: false, name: 'คนใหม่' },
+                at: entries[0]?.at,
+                before: null,
+                target: 'new-1',
+                who: 'admin-1'
+            });
+        });
+
+        it('adds an administrator in one request, as two audited changes', async () => {
+            assert.equal((await send('POST', '/accounts', { administrator: true, staffId: 'new-2' })).status, 201);
+            assert.equal(store.coordinatorAccount('new-2')?.administrator, true);
+
+            const { entries } = await (await ask('/history', session('admin-1'))).json() as { entries: { action: string; }[]; };
+
+            assert.deepEqual(entries.slice(0, 2).map(e => e.action), [ 'admin', 'add' ]);
+        });
+
+        it('refuses a malformed staff id, and one that has an account, with the reason', async () => {
+            for (const staffId of [ '', '  ', 'has space', 'a/b', '-lead', 'x'.repeat(65), 5, undefined ]) {
+                const response = await send('POST', '/accounts', { staffId });
+
+                assert.equal(response.status, 400, String(staffId));
+                assert.deepEqual(await response.json(), { error: 'malformed_staff_id' });
+            }
+
+            const taken = await send('POST', '/accounts', { staffId: 'plain-1' });
+
+            assert.equal(taken.status, 409);
+            assert.deepEqual(await taken.json(), { error: 'account_exists' });
+            assert.equal(store.coordinatorAccounts().length, 2);
+        });
+
+        it('gives one account with its own history, and says whether it is the last administrator', async () => {
+            await send('PATCH', '/accounts/plain-1', { administrator: true });
+
+            const plain = await (await ask('/accounts/plain-1', session('admin-1'))).json() as Record<string, unknown>;
+
+            assert.equal(plain.lastAdministrator, false);
+            assert.deepEqual((plain.history as { action: string; }[]).map(h => h.action), [ 'admin', 'add' ]);
+
+            await send('PATCH', '/accounts/plain-1', { administrator: false });
+
+            const alone = await (await ask('/accounts/admin-1', session('admin-1'))).json() as Record<string, unknown>;
+
+            assert.equal(alone.lastAdministrator, true);
+            assert.equal((await ask('/accounts/nobody', session('admin-1'))).status, 404);
+        });
+
+        it('switches the administrator flag at once, one audited entry with before and after', async () => {
+            const token = session('plain-1');
+
+            assert.equal((await ask('/me', token)).status, 403);
+
+            const on = await send('PATCH', '/accounts/plain-1', { administrator: true });
+
+            assert.equal(on.status, 200);
+            assert.equal((await on.json() as { administrator: boolean; }).administrator, true);
+            assert.equal((await ask('/me', token)).status, 200);
+
+            // Switching to what it already is changes and audits nothing.
+            const before = store.audit(100).length;
+
+            await send('PATCH', '/accounts/plain-1', { administrator: true });
+            assert.equal(store.audit(100).length, before);
+
+            await send('PATCH', '/accounts/plain-1', { administrator: false });
+            assert.equal((await ask('/me', token)).status, 403);
+
+            const [ latest ] = store.audit(1);
+
+            assert.equal(latest?.action, 'unadmin');
+            assert.equal(latest?.issuer, 'admin-1');
+            assert.deepEqual(latest?.before, { administrator: true });
+            assert.deepEqual(latest?.after, { administrator: false });
+        });
+
+        it('refuses a malformed switch and an unknown account', async () => {
+            assert.equal((await send('PATCH', '/accounts/plain-1', { administrator: 'yes' })).status, 400);
+            assert.equal((await send('PATCH', '/accounts/nobody', { administrator: true })).status, 404);
+            assert.equal((await send('DELETE', '/accounts/nobody')).status, 404);
+        });
+
+        it('refuses to leave no administrator: turning the last one off, or removing the account', async () => {
+            for (const attempt of [
+                () => send('PATCH', '/accounts/admin-1', { administrator: false }),
+                () => send('DELETE', '/accounts/admin-1')
+            ]) {
+                const response = await attempt();
+
+                assert.equal(response.status, 409);
+                assert.deepEqual(await response.json(), { error: 'last_administrator' });
+            }
+            assert.equal(store.coordinatorAccount('admin-1')?.administrator, true);
+        });
+
+        it('lets the last administrator rule go once there is another', async () => {
+            await send('PATCH', '/accounts/plain-1', { administrator: true });
+            assert.equal((await send('PATCH', '/accounts/admin-1', { administrator: false })).status, 200);
+
+            // plain-1 is the last one now.
+            const refused = await send('DELETE', '/accounts/plain-1', undefined, session('plain-1'));
+
+            assert.equal(refused.status, 409);
+        });
+
+        it('removes an account, audited, and shuts its session out at its next request', async () => {
+            const token = session('plain-1');
+
+            assert.equal((await send('DELETE', '/accounts/plain-1')).status, 204);
+            assert.equal(store.coordinatorAccount('plain-1'), undefined);
+            assert.equal((await ask('/me', token)).status, 403);
+
+            const [ latest ] = store.audit(1);
+
+            assert.equal(latest?.action, 'remove');
+            assert.equal(latest?.issuer, 'admin-1');
+            assert.deepEqual(latest?.before, { administrator: false });
+            assert.equal(latest?.after, null);
+        });
     });
 
     it('answers 404 to a route it does not have', async () => {
