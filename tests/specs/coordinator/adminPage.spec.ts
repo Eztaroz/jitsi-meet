@@ -87,6 +87,8 @@ describe('Coordinator: the admin page', () => {
     });
 
     it('lists the command line\'s change in the History tab', async () => {
+        await (await screen.driver.$('#tab-history')).click();
+
         const rows = await screen.driver.$('#history-rows');
 
         await screen.driver.waitUntil(async () => (await rows.getText()).includes(administrator),
