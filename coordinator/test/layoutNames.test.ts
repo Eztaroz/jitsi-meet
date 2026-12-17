@@ -9,7 +9,6 @@ import { afterEach, describe, it } from 'node:test';
 
 import { loadLayout } from '../src/config.ts';
 import { CoordinatorService } from '../src/coordinatorService.ts';
-import { signToken } from '../src/jwt.ts';
 import { type ILayoutSource, buildLayout, checkLayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
@@ -17,6 +16,7 @@ import { parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
 import { Store } from '../src/store.ts';
 
+import { sessionsOver, signedInWithRole } from './coordinatorAccess.ts';
 import { newCoordinatorService } from './serviceOver.ts';
 
 const pair = () => generateKeyPairSync('rsa', {
@@ -85,21 +85,10 @@ describe('the names of the layout, through the coordinator screen\'s state', () 
                 keyFor: async () => hospital.publicKey,
                 marker: parseRoleMarker('user.hospital_role=coordinator', 'X') as never
             },
-            service
+            service,
+            sessions: sessionsOver(store)
         });
-        const now = Math.floor(Date.now() / 1000);
-        const jwt = signToken({
-            claims: {
-                aud: 'jitsi',
-                context: { user: { hospital_role: 'coordinator', id: 'coord-1' } },
-                exp: now + 3600,
-                iss: 'chat',
-                nbf: now - 60,
-                sub: 'meet.jitsi'
-            },
-            kid: 'hospital/key',
-            privateKey: hospital.privateKey
-        });
+        const jwt = signedInWithRole(store);
 
         server = createServer((req, res) => {
             handle(req, res, req.headers.authorization?.replace('Bearer ', '')).catch(error => {

@@ -243,12 +243,6 @@ export function ssoConfig(env: NodeJS.ProcessEnv, apiSecret: string): NonNullabl
             SSO_CALLBACK_PATH}`);
     }
 
-    const hours = Number(env.COORDINATOR_SCREEN_SESSION_HOURS ?? 12);
-
-    if (!(hours > 0)) {
-        throw new Error('COORDINATOR_SCREEN_SESSION_HOURS must be a number of hours above 0');
-    }
-
     return {
         authMedPsu: {
             baseUrl: env.COORDINATOR_AUTHMEDPSU_BASE_URL?.trim() || 'https://auth.medicine.psu.ac.th',
@@ -260,6 +254,27 @@ export function ssoConfig(env: NodeJS.ProcessEnv, apiSecret: string): NonNullabl
             scopes: env.COORDINATOR_AUTHMEDPSU_SCOPES?.trim() || 'profile',
             timeoutMs: Number(env.COORDINATOR_AUTHMEDPSU_TIMEOUT_SECONDS ?? 10) * 1000
         },
+        ...sessionConfig(env, apiSecret)
+    };
+}
+
+/**
+ * Reads how the screen's own session tokens are signed and how long they last: the key is `COORDINATOR_SCREEN_SESSION_KEY`,
+ * or derived from the shared secret, and a session lasts `COORDINATOR_SCREEN_SESSION_HOURS` (12 by default). Both ways in
+ * to the screen, AuthMedPSU's and the hospital issuer's token, end in a session token (ADR 0031).
+ *
+ * @param {NodeJS.ProcessEnv} env - The environment.
+ * @param {string} apiSecret - The shared bearer secret.
+ * @returns {Object}
+ */
+export function sessionConfig(env: NodeJS.ProcessEnv, apiSecret: string): { sessionKey: Buffer | string; sessionTtlMs: number; } {
+    const hours = Number(env.COORDINATOR_SCREEN_SESSION_HOURS ?? 12);
+
+    if (!(hours > 0)) {
+        throw new Error('COORDINATOR_SCREEN_SESSION_HOURS must be a number of hours above 0');
+    }
+
+    return {
         sessionKey: env.COORDINATOR_SCREEN_SESSION_KEY?.trim() || sessionKeyFrom(apiSecret),
         sessionTtlMs: hours * 60 * 60 * 1000
     };

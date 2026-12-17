@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
 import type { IAppointment, IAppointmentSource, IDayAppointmentSource, ITelemedAppointment } from '../src/his.ts';
-import { signToken } from '../src/jwt.ts';
 import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import { DatabaseError } from '../src/mariadbClient.ts';
 import type { INhsoChecker } from '../src/nhso.ts';
@@ -17,9 +16,9 @@ import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
-import { sessionKeyFrom, signSession } from '../src/screenSession.ts';
 import { Store } from '../src/store.ts';
 
+import { SESSION_KEY, SESSION_TTL_MS, signedInWithRole } from './coordinatorAccess.ts';
 import { newCoordinatorService } from './serviceOver.ts';
 
 const pair = () => generateKeyPairSync('rsa', {
@@ -30,7 +29,6 @@ const pair = () => generateKeyPairSync('rsa', {
 const hospital = pair();
 const own = pair();
 
-const SESSION_KEY = sessionKeyFrom('api-secret');
 
 const stagesOf = (...ids: string[]) => ids.map(id => ({ id, name: id.toUpperCase() }));
 
@@ -178,22 +176,10 @@ describe('the state of the coordinator screen', () => {
                     timeoutMs: 1000
                 },
                 sessionKey: SESSION_KEY,
-                sessionTtlMs: 3600_000
+                sessionTtlMs: SESSION_TTL_MS
             }
         });
-        const now = Math.floor(Date.now() / 1000);
-        const jwt = signToken({
-            claims: {
-                aud: 'jitsi',
-                context: { user: { hospital_role: 'coordinator', id: 'coord-1' } },
-                exp: now + 3600,
-                iss: 'chat',
-                nbf: now - 60,
-                sub: 'meet.jitsi'
-            },
-            kid: 'hospital/key',
-            privateKey: hospital.privateKey
-        });
+        const jwt = signedInWithRole(store);
 
         server = createServer((req, res) => {
             handle(req, res, req.headers.authorization?.replace('Bearer ', '')).catch(error => {
@@ -249,7 +235,7 @@ describe('the state of the coordinator screen', () => {
         /** Reads the state signed in with a session of AuthMedPSU's sign-in. */
         const stateOf = async (id: string) => {
             const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/screen/api/state`,
-                { headers: { authorization: `Bearer ${signSession({ id, name: `name of ${id}` }, SESSION_KEY, 3600_000)}` } });
+                { headers: { authorization: `Bearer ${signedInWithRole(store, id, { name: `name of ${id}` })}` } });
 
             assert.equal(response.status, 200);
 
@@ -267,13 +253,6 @@ describe('the state of the coordinator screen', () => {
             // The flag is read at each request.
             store.setCoordinatorAdministrator('admin-1', false);
             assert.deepEqual(await stateOf('admin-1'), { id: 'admin-1', name: 'name of admin-1' });
-        });
-
-        it('never says it of a coordinator who came in with the hospital issuer\'s token', async () => {
-            store.addCoordinatorAccount({ addedAt: new Date(), staffId: 'coord-1' });
-            store.setCoordinatorAdministrator('coord-1', true);
-
-            assert.equal('administrator' in (await (await read()).json() as { coordinator: object; }).coordinator, false);
         });
     });
 

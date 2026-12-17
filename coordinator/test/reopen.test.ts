@@ -9,13 +9,13 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 
 import { createApi } from '../src/api.ts';
 import { CoordinatorService } from '../src/coordinatorService.ts';
-import { signToken } from '../src/jwt.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
 import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
+import { sessionsOver, signedInWithRole } from './coordinatorAccess.ts';
 import { newCoordinatorService } from './serviceOver.ts';
 
 const pair = () => generateKeyPairSync('rsa', {
@@ -83,7 +83,8 @@ describe('reopening a done encounter', () => {
                 marker: parseRoleMarker('user.hospital_role=coordinator', 'X') as never
             },
             secret: SECRET,
-            service
+            service,
+            sessions: sessionsOver(store)
         });
 
         return new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => {
@@ -110,19 +111,7 @@ describe('reopening a done encounter', () => {
      * @returns {Promise<IResult>}
      */
     async function screen(method: string, path: string, body?: unknown, who = 'coord-1'): Promise<IResult> {
-        const now = Math.floor(Date.now() / 1000);
-        const jwt = signToken({
-            claims: {
-                aud: 'jitsi',
-                context: { user: { hospital_role: 'coordinator', id: who } },
-                exp: now + 3600,
-                iss: 'chat',
-                nbf: now - 60,
-                sub: 'meet.jitsi'
-            },
-            kid: 'hospital/key',
-            privateKey: hospital.privateKey
-        });
+        const jwt = signedInWithRole(store, who);
         const response = await fetch(`${base}/screen/api${path}`, {
             body: body === undefined ? undefined : JSON.stringify(body),
             headers: { authorization: `Bearer ${jwt}`, 'content-type': 'application/json' },

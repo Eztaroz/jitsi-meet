@@ -4,6 +4,7 @@ import { Participant } from '../../helpers/Participant';
 import { setTestProperties } from '../../helpers/TestProperties';
 import {
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     openEncounterPanel,
     postEncounter,
     screenUrl,
@@ -54,7 +55,7 @@ describe('Coordinator: a waiting video from the screen', () => {
         await screen.driver.url(screenUrl());
         await (await screen.driver.$('#signin-token')).setValue(generateToken({
             displayName: coordinator.name,
-            userClaims: { hospital_role: 'coordinator', id: coordinator.id }
+            userClaims: { hospital_role: 'coordinator', id: coordinatorWithRole(coordinator.id) }
         }).jwt);
         await (await screen.driver.$('#signin-submit')).click();
         await (await screen.driver.$('#board')).waitForDisplayed({ timeout: 10_000 });

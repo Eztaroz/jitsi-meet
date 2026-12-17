@@ -17,6 +17,7 @@ import {
     videoEntry
 } from './audit.ts';
 import { type IAppointment, type IAppointmentSource, type IDayAppointmentSource, appointmentKey } from './his.ts';
+import { currentRole } from './actingRole.ts';
 import { signToken } from './jwt.ts';
 import { log } from './log.ts';
 import { lastMidnight, localDate, nextMidnight } from './midnight.ts';
@@ -50,6 +51,7 @@ import {
     stationOfLounge,
     stationsOf
 } from './rooms.ts';
+import { migrateAccess } from './roles.ts';
 import {
     type Command,
     type IEncounter,
@@ -346,6 +348,9 @@ export class CoordinatorService {
             timeZone: opts.timeZone
         });
         this._state = opts.store.load();
+
+        // Every account that exists is given its role, once, from the layout now in the database (ADR 0030).
+        migrateAccess(opts.store, () => this._layout);
 
         // A stage that still holds open encounters cannot be taken out of the configuration (ADR 0013).
         const stranded = strandedStages(this._layout, this._state.encounters);
@@ -2352,7 +2357,7 @@ export class CoordinatorService {
             ?.name ?? name;
         const moveId = randomUUID();
 
-        this._records.set(moveId, newMoveRecord(issuer));
+        this._records.set(moveId, newMoveRecord(issuer, issuer === 'system' ? undefined : currentRole()));
 
         const result = await this._apply({
             at: new Date(),
@@ -2558,7 +2563,8 @@ export class CoordinatorService {
                     at: new Date(),
                     issuer: record.issuer,
                     key: this._opts.auditKey,
-                    layout: this.layout
+                    layout: this.layout,
+                    role: record.role
                 }));
                 records.set(move.id, { ...record, audited: true, deadlines: {} });
             }
@@ -2574,8 +2580,11 @@ export class CoordinatorService {
      * @returns {void}
      */
     private _audit(entry: IAuditEntry): void {
+        // A coordinator's action carries the role it was made in (ADR 0030).
+        const role = entry.role ?? (entry.issuer === 'system' ? undefined : currentRole());
+
         try {
-            this._opts.store.addAudit(entry);
+            this._opts.store.addAudit(role ? { ...entry, role } : entry);
         } catch (error) {
             log.error('could not write an audit entry', { error: (error as Error).name });
         }

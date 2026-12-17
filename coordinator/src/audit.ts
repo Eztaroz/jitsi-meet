@@ -25,7 +25,7 @@ export interface IAuditEntry {
      * For a video entry, what was asked: `play`, `stop` or `choose` (the video of a stage). For an NHSO bypass day,
      * `declare` or `cancel` (ADR 0020).
      */
-    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'declare' | 'play' | 'remove' | 'seed' | 'stop' | 'unadmin';
+    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'declare' | 'play' | 'remove' | 'seed' | 'stop' | 'switch' | 'unadmin';
 
     /** For a change of an account, what it was afterwards; null when it no longer exists. */
     after?: IAccountSnapshot | null;
@@ -53,7 +53,7 @@ export interface IAuditEntry {
     /** `system` for the hospital's system, or a coordinator's verified identity id. */
     issuer: string;
     kind: 'account' | 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'layout' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
-        | 'questionnaire_sent' | 'reopen' | 'stage' | 'survey_export' | 'video';
+        | 'questionnaire_sent' | 'reopen' | 'role' | 'stage' | 'survey_export' | 'video';
 
     /** For an export of the NHSO bypass days, its last day, as `YYYY-MM-DD`. */
     lastDay?: string;
@@ -68,6 +68,15 @@ export interface IAuditEntry {
     /** The id of the questionnaire of the catalogue that was sent. */
     questionnaire?: string;
     reason?: string;
+
+    /**
+     * The id of the coordinator role the action was made in (ADR 0030); for choosing or switching a role, the role
+     * chosen. Absent for the hospital's system, staff, and the command line.
+     */
+    role?: string;
+
+    /** For switching a role, the id of the role it was switched from. */
+    previousRole?: string;
 
     /** A move's origin: a lounge's name, or a keyed reference to a patient's room. */
     source?: string;
@@ -114,13 +123,15 @@ export function auditRef(key: string, room: string, layout: Pick<ILayout, 'cente
  * @param {string} options.issuer - Who asked.
  * @param {string} options.key - The key of the references.
  * @param {ILayout} options.layout - The stations, with their lounges.
+ * @param {string} [options.role] - The coordinator role they asked in.
  * @returns {IAuditEntry}
  */
-export function moveEntry(move: IMove, { at, issuer, key, layout }: {
+export function moveEntry(move: IMove, { at, issuer, key, layout, role }: {
     at: Date;
     issuer: string;
     key: string;
     layout: Pick<ILayout, 'centers'>;
+    role?: string;
 }): IAuditEntry {
     return {
         at,
@@ -130,6 +141,7 @@ export function moveEntry(move: IMove, { at, issuer, key, layout }: {
         outcome: move.state,
         participantId: move.identityId,
         reason: move.reason,
+        ...role ? { role } : {},
         source: auditRef(key, move.origin, layout)
     };
 }
@@ -298,5 +310,29 @@ export function layoutSeededEntry({ at, count, version }: { at: Date; count: num
     return {
         action: 'seed', at, count, issuer: COMMAND_LINE, kind: 'layout', outcome: 'ok', reason: 'seeded from the rooms file',
         version
+    };
+}
+
+/**
+ * The entry of a coordinator choosing the role they work in, after signing in, or switching to another (ADR 0030). It
+ * names the account and the role, never a patient.
+ *
+ * @param {Object} options - Options.
+ * @returns {IAuditEntry}
+ */
+export function roleEntry({ at, issuer, previousRole, role }: {
+    at: Date;
+    issuer: string;
+    previousRole?: string;
+    role: string;
+}): IAuditEntry {
+    return {
+        action: previousRole === undefined ? 'choose' : 'switch',
+        at,
+        issuer,
+        kind: 'role',
+        outcome: 'ok',
+        ...previousRole === undefined ? {} : { previousRole },
+        role
     };
 }

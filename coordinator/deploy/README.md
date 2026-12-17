@@ -296,6 +296,14 @@ A participant being moved shows as "กำลังย้าย" on every coordi
 
 It refreshes every two seconds. The coordinators' tokens cross the network over the web server's TLS only.
 
+### Coordinator roles
+
+A session token from sign-in names the account and no role (ADR 0031). The screen asks `GET /screen/api/roles` for the account's roles (id, name, Viewing, Acting) and whether it is an administrator, then trades one with `POST /screen/api/role {role}` for a session token that names the role. The new token keeps the first token's expiry, so switching never lengthens a session. With one role the screen picks it itself; with none it shows "no access granted" (and a link to the admin page for an administrator).
+
+Every other `/screen/api/` route answers `403 no_role_chosen` to a token with no role, and `403 role_withdrawn` when the account no longer holds the role (read from the database on every request; the screen goes back to the picker). The hospital issuer's `#jwt=` token must carry the coordinator's staff id in `context.user.id`: it opens only `GET /roles` and `POST /role` (`403 not_a_coordinator` when the id has no account), and is refused elsewhere. Choosing and switching a role are audit entries of their own, and every coordinator action's audit entry carries the role.
+
+Roles live in `coordinator_roles` and `coordinator_role_holders`. Once, at service start, every existing account is given the role `All centers and stages` (Viewing and Acting both), built from the layout in the database at that moment; seed the layout first, because with accounts but no layout the service waits and logs a warning. This ticket does not yet cut what a role sees or does.
+
 ## Web only
 
 The deployment supports the fork's web client only (ADR 0010, ADR 0007). On docker-jitsi-meet:

@@ -5,6 +5,7 @@ import { setTestProperties } from '../../helpers/TestProperties';
 import {
     clickInPanel,
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     getAudit,
     getExamination,
     openEncounterPanel,
@@ -67,7 +68,10 @@ describe('Coordinator: per-doctor examination queues', () => {
         screen = await joinMuc({ name: 'p1', token: generateToken({ displayName: 'x' }) }, { roomName: `scratch-${uuidv4()}` });
         await screen.driver.url(screenUrl());
         await (await screen.driver.$('#signin-token')).setValue(
-            generateToken({ displayName: coordinator.name, userClaims: { hospital_role: 'coordinator', id: coordinator.id } }).jwt);
+            generateToken({
+                displayName: coordinator.name,
+                userClaims: { hospital_role: 'coordinator', id: coordinatorWithRole(coordinator.id) }
+            }).jwt);
         await (await screen.driver.$('#signin-submit')).click();
         await (await screen.driver.$('#board')).waitForDisplayed({ timeout: 10_000 });
 

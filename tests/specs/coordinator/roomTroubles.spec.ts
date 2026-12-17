@@ -5,6 +5,7 @@ import { setTestProperties } from '../../helpers/TestProperties';
 import {
     clickInPanel,
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     openEncounterPanel,
     postEncounter,
     postStage,
@@ -64,7 +65,7 @@ describe('Coordinator: the screen warns about a patient\'s room', () => {
         await screen.driver.url(screenUrl());
         await (await screen.driver.$('#signin-token')).setValue(generateToken({
             displayName: 'ผู้ประสานงาน ห้อง',
-            userClaims: { hospital_role: 'coordinator', id: `coordinator-${uuidv4()}` }
+            userClaims: { hospital_role: 'coordinator', id: coordinatorWithRole(`coordinator-${uuidv4()}`) }
         }).jwt);
         await (await screen.driver.$('#signin-submit')).click();
         await (await screen.driver.$('#board')).waitForDisplayed({ timeout: 10_000 });

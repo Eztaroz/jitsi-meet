@@ -14,6 +14,8 @@ import { type IScreenSso, createScreenRoutes } from '../src/screenRoutes.ts';
 import { sessionKeyFrom, signSession } from '../src/screenSession.ts';
 import { Store } from '../src/store.ts';
 
+import { ANY_ROLE } from './coordinatorAccess.ts';
+
 const REDIRECT_URI = 'https://meet.example/coordinator/screen/sso/callback';
 const KEY = sessionKeyFrom('api-secret');
 
@@ -109,6 +111,8 @@ describe('signing a coordinator in through AuthMedPSU', () => {
             store.removeCoordinatorAccount(account.staffId);
         }
         store.addCoordinatorAccount({ addedAt: new Date(), name: 'Name From The List', staffId: '12345' });
+        store.addCoordinatorRole(ANY_ROLE);
+        store.grantRole('12345', ANY_ROLE.id);
         provider = { status: 200, userinfo: { name: 'สมชาย', sub: '12345', surname: 'ใจดี' } };
         tradedVerifier = undefined;
     });
@@ -158,11 +162,22 @@ describe('signing a coordinator in through AuthMedPSU', () => {
         // Behind the proxy, the relative address leads back to the screen under the prefix.
         assert.equal(new URL(location, REDIRECT_URI).pathname, '/coordinator/screen');
 
+        // The token names the account and no role: it opens nothing until a role is chosen (ADR 0030).
         const token = location.split('#jwt=')[1];
         const api = await fetch(`${base}/screen/api/anything`, { headers: { authorization: `Bearer ${token}` } });
 
-        assert.equal(api.status, 204);
-        assert.equal(api.headers.get('x-issuer'), '12345');
+        assert.equal(api.status, 403);
+        assert.deepEqual(await api.json(), { error: 'no_role_chosen' });
+
+        const chosen = await (await fetch(`${base}/screen/api/role`, {
+            body: JSON.stringify({ role: ANY_ROLE.id }),
+            headers: { authorization: `Bearer ${token}` },
+            method: 'POST'
+        })).json() as { token: string; };
+        const opened = await fetch(`${base}/screen/api/anything`, { headers: { authorization: `Bearer ${chosen.token}` } });
+
+        assert.equal(opened.status, 204);
+        assert.equal(opened.headers.get('x-issuer'), '12345');
     });
 
     it('refuses a staff member with no coordinator account, and makes none', async () => {
@@ -184,7 +199,7 @@ describe('signing a coordinator in through AuthMedPSU', () => {
     });
 
     it('shuts a session out once its account is removed', async () => {
-        const token = signSession({ id: '12345' }, KEY, 60_000);
+        const token = signSession({ id: '12345', role: ANY_ROLE.id }, KEY, 60_000);
         const ask = () => fetch(`${base}/screen/api/anything`, { headers: { authorization: `Bearer ${token}` } });
 
         assert.equal((await ask()).status, 204);

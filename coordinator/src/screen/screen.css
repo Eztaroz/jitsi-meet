@@ -1135,7 +1135,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 .badge.nhso-unavailable { background: var(--danger-soft); color: var(--danger); }
 .badge.nhso-bypassed { background: var(--lounge-soft); color: var(--lounge); }
 
-#problem, #signin-error {
+#problem, #signin-error, #picker-message {
     background: var(--danger-soft);
     border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
     border-radius: var(--radius-sm);
@@ -1172,8 +1172,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
 #notice-close { min-height: 32px; padding: 4px 8px; }
 
 /* Sign-in */
-#signin { display: grid; margin: 0 auto; max-width: 480px; padding-top: 10vh; }
-#signin .panel { box-shadow: var(--shadow-lg); padding: 32px 28px 28px; }
+#signin, #role-picker, #no-access { display: grid; margin: 0 auto; max-width: 480px; padding-top: 10vh; }
+#signin .panel, #role-picker .panel, #no-access .panel { box-shadow: var(--shadow-lg); padding: 32px 28px 28px; }
 .signin-mark {
     background: var(--accent-soft);
     border-radius: 14px;
@@ -1185,7 +1185,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     width: 48px;
 }
 .signin-mark .i { height: 24px; width: 24px; }
-#signin h2 { font-size: 1.3rem; margin-bottom: 16px; }
+#signin h2, #role-picker h2, #no-access h2 { font-size: 1.3rem; margin-bottom: 16px; }
 .hint { color: var(--muted); font-size: .88rem; margin: 0 0 20px; }
 /* A link, because it leaves for AuthMedPSU's page; it looks like the primary button. */
 .signin-button {
@@ -1272,3 +1272,56 @@ button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-
     .live-dot, .badge.moving::before, .badge.rec::before, #notice { animation: none !important; }
     button, .room, .ticket, .meter-fill { transition: none; }
 }
+
+/* Roles (ADR 0030): the picker after sign-in, the header's chip that switches the role, and the page with no role. */
+.role-list { display: grid; gap: 8px; margin-bottom: 20px; }
+.role-list button, .role-pop button[data-role] {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    display: grid;
+    gap: 2px;
+    justify-items: start;
+    padding: 10px 14px;
+    text-align: left;
+    white-space: normal;
+}
+.role-list button:hover, .role-pop button[data-role]:hover { background: var(--surface-2); }
+.role-list button:focus-visible, .role-pop button[data-role]:focus-visible { box-shadow: var(--ring); outline: 0; }
+.role-desc { color: var(--muted); font-size: .8rem; font-weight: 500; }
+#no-access .signin-button { margin-bottom: 12px; width: 100%; }
+#picker-sign-out, #no-access-sign-out { width: 100%; }
+.role { position: relative; }
+.role-chip {
+    align-items: center;
+    background: var(--accent-soft);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    color: var(--accent);
+    display: inline-flex;
+    font-weight: 700;
+    gap: .4rem;
+    max-width: 18rem;
+    padding: .2rem .8rem;
+}
+.role-chip .i { flex: none; height: 1rem; width: 1rem; }
+#role-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-pop {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-lg);
+    display: grid;
+    gap: 2px;
+    padding: .4rem;
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    width: 22rem;
+    z-index: 40;
+}
+.role-pop[hidden] { display: none; }
+#role-pop-list { display: grid; gap: 4px; }
+.role-pop button[data-role] { border-color: transparent; }
+.role-pop button[aria-current='true'] { background: var(--accent-soft); }
+.role-title { color: var(--muted); font-size: .8rem; font-weight: 700; padding: .2rem .7rem; }

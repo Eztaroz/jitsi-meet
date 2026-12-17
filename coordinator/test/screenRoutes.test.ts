@@ -127,7 +127,10 @@ describe('joining a patient\'s room from the screen (ADR 0024)', () => {
             sso: {
                 accounts: {
                     coordinatorAccount: (id: string) => id === '12345' ? { name: 'From The List' } : undefined,
-                    noteCoordinatorSignIn: () => undefined
+                    noteCoordinatorSignIn: () => undefined,
+                    roleHeldBy: (id: string, role: string) => id === '12345' && role === 'r-1'
+                        ? { acting: { centers: [], stages: [] }, id: 'r-1', name: 'R', viewing: { centers: [], stages: [] } }
+                        : undefined
                 } as unknown as IScreenSso['accounts'],
                 authMedPsu: {} as IScreenSso['authMedPsu'],
                 sessionKey: KEY,
@@ -160,7 +163,7 @@ describe('joining a patient\'s room from the screen (ADR 0024)', () => {
     });
 
     it('gives the signed-in coordinator a token for the room, asked under their verified identity', async () => {
-        const response = await join('HN/1', signSession({ id: '12345', name: 'สมชาย ใจดี' }, KEY, 60_000));
+        const response = await join('HN/1', signSession({ id: '12345', name: 'สมชาย ใจดี', role: 'r-1' }, KEY, 60_000));
 
         assert.equal(response.status, 200);
         assert.deepEqual(await response.json(), { token: 'join-token' });
@@ -168,7 +171,7 @@ describe('joining a patient\'s room from the screen (ADR 0024)', () => {
     });
 
     it('answers 409 with the reason when the service refuses', async () => {
-        const response = await join('HN-2', signSession({ id: '12345' }, KEY, 60_000));
+        const response = await join('HN-2', signSession({ id: '12345', role: 'r-1' }, KEY, 60_000));
 
         assert.equal(response.status, 409);
         assert.deepEqual(await response.json(), { error: 'patient_absent' });
@@ -182,7 +185,7 @@ describe('joining a patient\'s room from the screen (ADR 0024)', () => {
 
     it('takes a join by POST only', async () => {
         const response = await fetch(`${base}/screen/api/rooms/HN-1/join`, {
-            headers: { authorization: `Bearer ${signSession({ id: '12345' }, KEY, 60_000)}` }
+            headers: { authorization: `Bearer ${signSession({ id: '12345', role: 'r-1' }, KEY, 60_000)}` }
         });
 
         assert.equal(response.status, 404);

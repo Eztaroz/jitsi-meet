@@ -8,6 +8,7 @@ import type { IStatement, StatementResult } from './mariadbWorker.ts';
 import { applyMigrations } from './migrations.ts';
 import { type IStoredLayout, NO_LAYOUT } from './layoutStorage.ts';
 import type { IBypassDay } from './nhso.ts';
+import { type ICoordinatorRole, roleOfRow } from './roles.ts';
 import type { IState } from './rules.ts';
 import type { StoreChange } from './stateChanges.ts';
 import {
@@ -18,6 +19,7 @@ import {
     type IEncounterRow,
     type ILayoutPartRow,
     type IMoveRecord,
+    type IRoleRow,
     type IStore,
     type ISweepResult,
     type ITelemedAppointmentRow,
@@ -405,7 +407,127 @@ export class MariaDbStore implements IStore {
      * @returns {boolean} Whether there was such an account.
      */
     removeCoordinatorAccount(staffId: string): boolean {
+        this._client.query('DELETE FROM coordinator_role_holders WHERE staff_id = ?', [ staffId ]);
+
         return changed(this._client.query('DELETE FROM coordinator_accounts WHERE staff_id = ?', [ staffId ]));
+    }
+
+    /**
+     * Whether the access migration has run.
+     *
+     * @returns {boolean}
+     */
+    accessMigrated(): boolean {
+        return this._client.select('SELECT 1 FROM coordinator_access WHERE id = 1').length > 0;
+    }
+
+    /**
+     * Makes a coordinator role.
+     *
+     * @param {ICoordinatorRole} role - The role.
+     * @returns {boolean} Whether it was made.
+     */
+    addCoordinatorRole(role: ICoordinatorRole): boolean {
+        return changed(this._client.query('INSERT IGNORE INTO coordinator_roles (id, name, viewing, acting) VALUES (?, ?, ?, ?)',
+            [ role.id, role.name, JSON.stringify(role.viewing), JSON.stringify(role.acting) ]));
+    }
+
+    /**
+     * Reads a coordinator role.
+     *
+     * @param {string} id - Its id.
+     * @returns {ICoordinatorRole|undefined}
+     */
+    coordinatorRole(id: string): ICoordinatorRole | undefined {
+        const [ row ] = this._client.select<IRoleRow>('SELECT * FROM coordinator_roles WHERE id = ?', [ id ]);
+
+        return row && roleOfRow(row);
+    }
+
+    /**
+     * Reads every coordinator role.
+     *
+     * @returns {ICoordinatorRole[]} By name.
+     */
+    coordinatorRoles(): ICoordinatorRole[] {
+        return this._client.select<IRoleRow>('SELECT * FROM coordinator_roles ORDER BY name').map(roleOfRow);
+    }
+
+    /**
+     * Gives an account a role.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string} roleId - The role's id.
+     * @returns {boolean} Whether the account holds it now.
+     */
+    grantRole(staffId: string, roleId: string): boolean {
+        if (!this.coordinatorAccount(staffId) || !this.coordinatorRole(roleId)) {
+            return false;
+        }
+        this._client.query('INSERT IGNORE INTO coordinator_role_holders (staff_id, role_id) VALUES (?, ?)', [ staffId, roleId ]);
+
+        return true;
+    }
+
+    /**
+     * Runs the access migration, in one transaction.
+     *
+     * @param {ICoordinatorRole|undefined} role - The role every account is given.
+     * @param {Date} at - When.
+     * @returns {void}
+     */
+    migrateAccess(role: ICoordinatorRole | undefined, at: Date): void {
+        this._client.batch([
+            ...role
+                ? [
+                    {
+                        params: [ role.id, role.name, JSON.stringify(role.viewing), JSON.stringify(role.acting) ],
+                        sql: 'INSERT IGNORE INTO coordinator_roles (id, name, viewing, acting) VALUES (?, ?, ?, ?)'
+                    },
+                    {
+                        params: [ role.id ],
+                        sql: 'INSERT IGNORE INTO coordinator_role_holders (staff_id, role_id) SELECT staff_id, ? FROM coordinator_accounts'
+                    }
+                ]
+                : [],
+            { params: [ at.toISOString() ], sql: 'REPLACE INTO coordinator_access (id, migrated_at) VALUES (1, ?)' }
+        ]);
+    }
+
+    /**
+     * Takes a role from an account.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string} roleId - The role's id.
+     * @returns {boolean} Whether it held it.
+     */
+    revokeRole(staffId: string, roleId: string): boolean {
+        return changed(this._client.query('DELETE FROM coordinator_role_holders WHERE staff_id = ? AND role_id = ?', [ staffId, roleId ]));
+    }
+
+    /**
+     * Reads the role an account holds.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string} roleId - The role's id.
+     * @returns {ICoordinatorRole|undefined}
+     */
+    roleHeldBy(staffId: string, roleId: string): ICoordinatorRole | undefined {
+        const [ row ] = this._client.select<IRoleRow>('SELECT r.* FROM coordinator_roles r JOIN coordinator_role_holders h '
+            + 'ON h.role_id = r.id WHERE h.staff_id = ? AND r.id = ?', [ staffId, roleId ]);
+
+        return row && roleOfRow(row);
+    }
+
+    /**
+     * Reads the roles an account holds.
+     *
+     * @param {string} staffId - The staff id.
+     * @returns {ICoordinatorRole[]} By name.
+     */
+    rolesOf(staffId: string): ICoordinatorRole[] {
+        return this._client.select<IRoleRow>('SELECT r.* FROM coordinator_roles r JOIN coordinator_role_holders h '
+            + 'ON h.role_id = r.id WHERE h.staff_id = ? ORDER BY r.name', [ staffId ]).map(roleOfRow);
     }
 
     /**
