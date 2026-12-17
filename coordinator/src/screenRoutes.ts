@@ -10,7 +10,7 @@ import { inRole } from './actingRole.ts';
 import { AuthMedPsuError, type IAuthMedPsuConfig, authorizeUrl, newPkce, signedInUser } from './authMedPsu.ts';
 import type { CoordinatorService } from './coordinatorService.ts';
 import { encounterBody } from './encounterBody.ts';
-import { HttpError, readJson, send } from './http.ts';
+import { HttpError, readJson, safeDecode, send } from './http.ts';
 import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import { ProsodyUnavailableError } from './prosody.ts';
@@ -554,9 +554,9 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
                 // Within Viewing but beyond Acting, an action is refused before its own checks (ADR 0030).
                 const refusal = await actingRefusal({ method: req.method ?? 'GET', req, role, route, service, view });
 
-                if (refusal?.error === 'unknown_room') {
-                    log.warn('access refused', { code: 'unknown_room', role: role.id, route, staffId: coordinator.id });
-                    send(res, 404, { error: 'unknown_room' });
+                if (refusal?.error === 'unknown_room' || refusal?.error === 'unknown_encounter') {
+                    log.warn('access refused', { code: refusal.error, role: role.id, route, staffId: coordinator.id });
+                    send(res, 404, { error: refusal.error });
 
                     return;
                 }
@@ -682,7 +682,7 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
 
                 if (reopening) {
                     const { blocking, encounter, queuePosition, refused } = await service.reopenEncounter(
-                        decodeURIComponent(reopening[1]), coordinator.id);
+                        safeDecode(reopening[1]), coordinator.id);
 
                     if (refused === 'unknown_encounter') {
                         send(res, 404, { error: refused });

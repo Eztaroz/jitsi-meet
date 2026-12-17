@@ -25,13 +25,21 @@ export class Viewing {
     }
 
     /**
-     * The center of an encounter or an appointment: the one it names, else its clinic's.
+     * The center of an encounter or an appointment: the one it names, else its clinic's, else, when it names neither,
+     * the layout's first, as starting an encounter and saving the layout take it. Otherwise it would be in no one's
+     * Viewing.
      *
      * @param {Object} where - What it names.
      * @returns {string|undefined}
      */
     centerOf({ center, clinic }: { center?: string; clinic?: string; }): string | undefined {
-        return center ?? (clinic === undefined ? undefined : this._layout.centers.find(c => c.clinics?.some(k => k.id === clinic))?.id);
+        if (center !== undefined) {
+            return center;
+        }
+
+        return clinic === undefined
+            ? this._layout.centers[0]?.id
+            : this._layout.centers.find(c => c.clinics?.some(k => k.id === clinic))?.id;
     }
 
     /**

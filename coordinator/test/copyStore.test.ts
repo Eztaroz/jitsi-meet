@@ -55,6 +55,17 @@ function fill(store: IStore): void {
         stage: 'examination', submittedAt: T0, tags: [ 'kind' ]
     });
     store.saveLayout(storedLayoutOf(buildLayout({ centers: [ { id: 'c1', stations: [] } ] }), 4));
+    store.addCoordinatorAccount({ addedAt: T0, name: 'Admin', staffId: 'admin-1' });
+    store.addCoordinatorAccount({ addedAt: T0, staffId: 'plain-1' });
+    store.setCoordinatorAdministrator('admin-1', true);
+    store.noteCoordinatorSignIn('plain-1', 'Plain', new Date(T0.getTime() + 5000));
+    store.addCoordinatorRole({ acting: { centers: [ 'c1' ], stages: [ 'waiting' ] }, id: 'r-1', name: 'Registrar',
+        viewing: { centers: [ 'c1' ], stages: [ 'waiting', 'intake' ] } });
+    store.addCoordinatorRole({ acting: { centers: [], stages: [] }, id: 'r-2', name: 'Viewer', viewing: { centers: [ 'c1' ], stages: [] } });
+    store.grantRole('admin-1', 'r-1');
+    store.grantRole('plain-1', 'r-1');
+    store.grantRole('plain-1', 'r-2');
+    store.migrateAccess(undefined, T0);
     store.putBypassDay({ day: '2030-01-01', declaredAt: T0, declaredBy: 'coordinator-1' });
     store.putBypassDay({
         cancelledAt: new Date(T0.getTime() + 60_000), cancelledBy: 'coordinator-1', day: '2030-01-02', declaredAt: T0,
@@ -85,8 +96,15 @@ for (const backend of databases) {
             assert.deepEqual(target.bypassDays('0000-01-01', '9999-12-31'), source.bypassDays('0000-01-01', '9999-12-31'));
             assert.deepEqual(target.layout(), source.layout());
             assert.equal(target.layout().version, 4);
-            assert.deepEqual(counts, { audit: 1200, bypassDays: 2, consultations: 3, encounters: 2, layoutParts: source.layout().parts.length,
-                moves: 1, surveys: 1 });
+            assert.deepEqual(target.coordinatorAccounts(), source.coordinatorAccounts());
+            assert.equal(target.coordinatorAccount('admin-1')?.administrator, true);
+            assert.deepEqual(target.coordinatorRoles(), source.coordinatorRoles());
+            assert.equal(target.coordinatorRoles().length, 2);
+            assert.deepEqual(target.roleHolders('r-1'), [ 'admin-1', 'plain-1' ]);
+            assert.deepEqual(target.rolesOf('plain-1').map(r => r.id), [ 'r-1', 'r-2' ]);
+            assert.equal(target.accessMigrated(), true, 'the access migration is not run again over what was copied');
+            assert.deepEqual(counts, { accounts: 2, audit: 1200, bypassDays: 2, consultations: 3, encounters: 2,
+                layoutParts: source.layout().parts.length, moves: 1, roles: 2, surveys: 1 });
         });
 
         it('refuses a database that already holds something, and changes nothing', async () => {

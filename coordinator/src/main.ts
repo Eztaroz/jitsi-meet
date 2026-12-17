@@ -4,7 +4,7 @@
 import type { Server } from 'node:http';
 
 import { createApi } from './api.ts';
-import { loadConfig, sessionConfig } from './config.ts';
+import { loadConfig } from './config.ts';
 import { CoordinatorService } from './coordinatorService.ts';
 import { HisAppointments, HisDayAppointments } from './his.ts';
 import { log } from './log.ts';
@@ -138,7 +138,7 @@ const api = createApi({
     service,
 
     // Both ways in to the screen end in a session token naming a role (ADR 0031).
-    sessions: (config.sso || config.screen) && { ...sessionConfig(process.env, config.apiSecret), accounts: store },
+    sessions: config.sessions && { ...config.sessions, accounts: store },
 
     // Coordinators sign in through AuthMedPSU, if it is set, and only those with an account (ADR 0022).
     sso: config.sso && { ...config.sso, accounts: store },

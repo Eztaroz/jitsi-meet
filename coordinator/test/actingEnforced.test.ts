@@ -270,6 +270,32 @@ describe('Acting enforced on the screen API (ADR 0030)', () => {
         });
     });
 
+    describe('starting an encounter for a patient whose open encounter is beyond Viewing', () => {
+        it('does not reveal it: the encounter is as missing as any other beyond Viewing', async () => {
+            await visit('2000006', 'c2', 'b1', 'intake');
+
+            const c1Only = role('c1-only', [ 'c1' ], [ 'waiting', 'intake' ]);
+            const refused = await screen(c1Only, 'POST', '/encounters', { center: 'c1', clinic: 'a1', hn: '2000006' });
+
+            assert.equal(refused.status, 404);
+            assert.deepEqual(refused.body, { error: 'unknown_encounter' });
+        });
+
+        it('still returns an open encounter that the role views', async () => {
+            const id = await visit('2000007', 'c1', 'a1');
+            const answer = await screen(actingOn('w1b', [ 'c1' ], [ 'waiting' ]), 'POST', '/encounters', { center: 'c1', clinic: 'a1', hn: '2000007' });
+
+            assert.equal(answer.status, 200);
+            assert.equal(answer.body.id, id);
+        });
+    });
+
+    describe('a path that is not valid percent-encoding', () => {
+        it('is answered with 400 by the screen\'s reopen route, not a server error', async () => {
+            assert.equal((await screen(EVERYTHING, 'POST', '/encounters/%E0%A4%A/reopen')).status, 400);
+        });
+    });
+
     describe('joining a patient\'s room', () => {
         it('needs Acting on the encounter\'s center and current stage', async () => {
             await visit('2000005', 'c1', 'a1', 'registration');

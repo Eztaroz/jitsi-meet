@@ -73,6 +73,19 @@ const staffIn = (lounge: string, id: string) => ({
     occupants: [ { endpointId: `e-${id}`, hidden: false, identity: { user: { hospital_role: 'staff', id, name: id } } } ]
 });
 
+/** What the tests read of an item of a list in the screen's answers. */
+interface IItem {
+    averageSeconds?: number | null;
+    encounterId?: string;
+    free?: unknown[];
+    hn?: string;
+    id?: string;
+    kind?: string;
+    name?: string;
+    origin?: string;
+    stations?: IItem[];
+}
+
 interface IResult {
     body: any;
     status: number;
@@ -163,7 +176,7 @@ describe('Viewing enforced on the screen API (ADR 0030)', () => {
         return body.id;
     }
 
-    const queued = (state: any): string[] =>
+    const queued = (state: { queues: Record<string, { encounterId: string; }[]>; }): string[] =>
         Object.values(state.queues as Record<string, { encounterId: string; }[]>).flat().map(e => e.encounterId);
 
     describe('/state', () => {
@@ -185,7 +198,7 @@ describe('Viewing enforced on the screen API (ADR 0030)', () => {
             assert.equal(status, 200);
             assert.deepEqual(queued(body), [ inViewing ]);
             assert.deepEqual(Object.keys(body.nhso.statuses).filter(id => id !== inViewing), []);
-            assert.deepEqual(body.rooms.filter((r: any) => r.kind === 'patient').map((r: any) => r.name), [ '1000001' ]);
+            assert.deepEqual(body.rooms.filter((r: IItem) => r.kind === 'patient').map((r: IItem) => r.name), [ '1000001' ]);
             assert.doesNotMatch(JSON.stringify(body), /1000002|1000003/u);
             assert.equal(body.role.id, 'limited');
         });
@@ -193,22 +206,22 @@ describe('Viewing enforced on the screen API (ADR 0030)', () => {
         it('keeps the whole layout\'s names, centers, clinics, stations and stages, beyond Viewing too', async () => {
             const { body } = await screen(LIMITED, 'GET', '/state');
 
-            assert.deepEqual(body.centers.map((c: any) => [ c.id, c.name, c.stations.map((s: any) => s.name) ]),
+            assert.deepEqual(body.centers.map((c: IItem) => [ c.id, c.name, c.stations?.map((s: IItem) => s.name) ]),
                 [ [ 'c1', 'Center one', [ 'Station one' ] ], [ 'c2', 'Center two', [ 'Station two' ] ] ]);
-            assert.deepEqual(body.clinics.map((c: any) => c.name), [ 'Clinic A1', 'Clinic B1' ]);
-            assert.ok(body.stages.some((s: any) => s.id === 'pharmacy'));
+            assert.deepEqual(body.clinics.map((c: IItem) => c.name), [ 'Clinic A1', 'Clinic B1' ]);
+            assert.ok(body.stages.some((s: IItem) => s.id === 'pharmacy'));
         });
 
         it('sends the teams of stations beyond Viewing by id only, and their lounges not at all', async () => {
             const limited = (await screen(role('c1-intake', [ 'c1' ], [ 'waiting', 'intake' ]), 'GET', '/state')).body;
 
-            assert.deepEqual(limited.teams.find((t: any) => t.id === 's2'), { id: 's2' });
-            assert.equal(limited.teams.find((t: any) => t.id === 's1').free.length, 1);
-            assert.deepEqual(limited.rooms.filter((r: any) => r.kind === 'lounge').map((r: any) => r.name), [ 'lounge-1' ]);
+            assert.deepEqual(limited.teams.find((t: IItem) => t.id === 's2'), { id: 's2' });
+            assert.equal(limited.teams.find((t: IItem) => t.id === 's1').free.length, 1);
+            assert.deepEqual(limited.rooms.filter((r: IItem) => r.kind === 'lounge').map((r: IItem) => r.name), [ 'lounge-1' ]);
 
             const noIntake = (await screen(LIMITED, 'GET', '/state')).body;
 
-            assert.deepEqual(noIntake.teams.find((t: any) => t.id === 's1'), { id: 's1' });
+            assert.deepEqual(noIntake.teams.find((t: IItem) => t.id === 's1'), { id: 's1' });
         });
 
         it('sends no done lane to a role that does not view done, and the done encounters of its center to one that does', async () => {
@@ -216,7 +229,7 @@ describe('Viewing enforced on the screen API (ADR 0030)', () => {
             assert.equal((await system('POST', `/encounters/${wrongStage}/stage`, { stage: 'done' })).status, 200);
             assert.equal((await system('POST', `/encounters/${wrongCenter}/stage`, { stage: 'done' })).status, 200);
 
-            assert.deepEqual((await screen(LIMITED, 'GET', '/state')).body.done.map((d: any) => d.encounterId).sort(),
+            assert.deepEqual((await screen(LIMITED, 'GET', '/state')).body.done.map((d: IItem) => d.encounterId).sort(),
                 [ inViewing, wrongStage ].sort());
             assert.deepEqual((await screen(NO_DONE, 'GET', '/state')).body.done, []);
         });
@@ -230,7 +243,7 @@ describe('Viewing enforced on the screen API (ADR 0030)', () => {
 
             const { moves } = (await screen(LIMITED, 'GET', '/state')).body;
 
-            assert.deepEqual(moves.map((m: any) => m.origin), [ 'lounge-1' ]);
+            assert.deepEqual(moves.map((m: IItem) => m.origin), [ 'lounge-1' ]);
         });
 
         it('says nothing of the playing videos and sent questionnaires of encounters beyond Viewing', async () => {
@@ -319,8 +332,8 @@ describe('Viewing enforced on the screen API (ADR 0030)', () => {
 
             assert.equal(seen.started, 1);
             assert.equal(seen.done, 1);
-            assert.equal(seen.stages.find((s: any) => s.id === 'intake').averageSeconds, null);
-            assert.notEqual(seen.stages.find((s: any) => s.id === 'waiting').averageSeconds, null);
+            assert.equal(seen.stages.find((s: IItem) => s.id === 'intake').averageSeconds, null);
+            assert.notEqual(seen.stages.find((s: IItem) => s.id === 'waiting').averageSeconds, null);
 
             const blind = (await screen(NO_DONE, 'GET', '/today')).body;
 
@@ -346,7 +359,7 @@ describe('Viewing enforced on the screen API (ADR 0030)', () => {
 
             const list = (await screen(LIMITED, 'GET', '/telemed')).body;
 
-            assert.deepEqual(list.appointments.map((a: any) => a.hn), [ '5000001' ]);
+            assert.deepEqual(list.appointments.map((a: IItem) => a.hn), [ '5000001' ]);
         });
 
         it('answers 404 for a clinic of a center beyond Viewing', async () => {

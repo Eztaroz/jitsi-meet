@@ -17,7 +17,7 @@ import {
     videoEntry
 } from './audit.ts';
 import { type IAppointment, type IAppointmentSource, type IDayAppointmentSource, appointmentKey } from './his.ts';
-import { currentRole } from './actingRole.ts';
+import { currentRole, outsideRole } from './actingRole.ts';
 import { signToken } from './jwt.ts';
 import { log } from './log.ts';
 import { lastMidnight, localDate, nextMidnight } from './midnight.ts';
@@ -1716,7 +1716,7 @@ export class CoordinatorService {
         if (this._videoWatch) {
             return;
         }
-        this._videoWatch = setInterval(() => {
+        this._videoWatch = outsideRole(() => setInterval(() => {
             if (!this._videos.size) {
                 clearInterval(this._videoWatch);
                 this._videoWatch = undefined;
@@ -1740,7 +1740,7 @@ export class CoordinatorService {
                     }
                 }
             }).catch(() => undefined);
-        }, POLL_MS);
+        }, POLL_MS));
         this._videoWatch.unref();
     }
 
@@ -2541,12 +2541,12 @@ export class CoordinatorService {
         this._persist(moveId);
         clearTimeout(this._timers.get(key));
 
-        const handle = setTimeout(() => {
+        const handle = outsideRole(() => setTimeout(() => {
             this._timers.delete(key);
             this._serial(() => this._apply({
                 at: new Date(), moveId, timer, type: 'timer_fired'
             }, [])).catch(error => log.error('a timer failed', { error: (error as Error).name }));
-        }, Math.max(0, deadline.getTime() - Date.now()));
+        }, Math.max(0, deadline.getTime() - Date.now())));
 
         handle.unref();
         this._timers.set(key, handle);
@@ -2665,7 +2665,8 @@ export class CoordinatorService {
         if (this._poll) {
             return;
         }
-        this._poll = setInterval(() => {
+        // Made outside the request's role: its ticks are no one's action (ADR 0030).
+        this._poll = outsideRole(() => setInterval(() => {
             if (!this._state.moves.some(m => m.state === 'counting_down')) {
                 this._stopPolling();
 
@@ -2676,7 +2677,7 @@ export class CoordinatorService {
 
                 await this._apply({ at: new Date(), rooms, type: 'rooms_snapshot' }, rooms);
             }).catch(() => undefined);
-        }, POLL_MS);
+        }, POLL_MS));
         this._poll.unref();
     }
 
