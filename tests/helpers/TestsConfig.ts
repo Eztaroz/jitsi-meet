@@ -69,7 +69,9 @@ export const config = {
          */
         workerContainers: process.env.COORDINATOR_WORKER_CONTAINERS?.trim(),
         /** The pipeline's own secret, the only one that sets a worker draining. */
-        pipelineSecret: process.env.COORDINATOR_PIPELINE_SECRET?.trim()
+        pipelineSecret: process.env.COORDINATOR_PIPELINE_SECRET?.trim(),
+        /** The key the service signs the screen's session tokens with, when it was given one of its own. */
+        sessionKey: process.env.COORDINATOR_SCREEN_SESSION_KEY?.trim()
     },
     recorderBot: {
         /** The bearer secret of the recorder bot service's control API. */

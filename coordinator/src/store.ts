@@ -58,6 +58,9 @@ export interface IConsultation {
 export interface ICoordinatorAccount {
     addedAt: Date;
 
+    /** Whether it administers: manages accounts, roles and the layout on the admin page (ADR 0030). Set only when true. */
+    administrator?: boolean;
+
     /** The name AuthMedPSU gave at the last sign-in, or the one given when the account was added. */
     name?: string;
 
@@ -71,6 +74,7 @@ export interface ICoordinatorAccount {
 /** A row of the `coordinator_accounts` table, as either database returns it. */
 export interface ICoordinatorAccountRow {
     added_at: string;
+    administrator: number | null;
     name: string | null;
     signed_in_at: string | null;
     staff_id: string;
@@ -85,6 +89,7 @@ export interface ICoordinatorAccountRow {
 export function coordinatorAccountOfRow(r: ICoordinatorAccountRow): ICoordinatorAccount {
     return {
         addedAt: new Date(r.added_at),
+        ...Number(r.administrator) ? { administrator: true } : {},
         ...r.name ? { name: r.name } : {},
         ...r.signed_in_at ? { signedInAt: new Date(r.signed_in_at) } : {},
         staffId: r.staff_id
@@ -272,6 +277,13 @@ export interface IStore {
      * @returns {boolean} Whether there was such an account.
      */
     removeCoordinatorAccount: (staffId: string) => boolean;
+
+    /**
+     * Sets or clears the administrator flag of an account, at once: the admin page's next request is answered by it.
+     *
+     * @returns {boolean} Whether there was such an account.
+     */
+    setCoordinatorAdministrator: (staffId: string, administrator: boolean) => boolean;
 
     /** Replaces the copy of a day's telemed appointments with what was read, all of it or none (ADR 0026). */
     replaceTelemedDay: (day: string, appointments: ITelemedAppointment[], readAt: Date) => void;
@@ -521,6 +533,12 @@ export class Store implements IStore {
             added_at TEXT NOT NULL,
             signed_in_at TEXT
         )`);
+
+        // A database made before administrators gets the column added.
+        if (!(this._db.prepare('PRAGMA table_info(coordinator_accounts)').all() as { name: string; }[])
+            .some(c => c.name === 'administrator')) {
+            this._db.exec('ALTER TABLE coordinator_accounts ADD COLUMN administrator INTEGER NOT NULL DEFAULT 0');
+        }
 
         this._db.exec(`CREATE TABLE IF NOT EXISTS consultations (
             id TEXT PRIMARY KEY,
@@ -867,6 +885,18 @@ export class Store implements IStore {
      */
     removeCoordinatorAccount(staffId: string): boolean {
         return Number(this._db.prepare('DELETE FROM coordinator_accounts WHERE staff_id = ?').run(staffId).changes) > 0;
+    }
+
+    /**
+     * Sets or clears the administrator flag of an account.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {boolean} administrator - The flag.
+     * @returns {boolean} Whether there was such an account.
+     */
+    setCoordinatorAdministrator(staffId: string, administrator: boolean): boolean {
+        return Number(this._db.prepare('UPDATE coordinator_accounts SET administrator = ? WHERE staff_id = ?')
+            .run(administrator ? 1 : 0, staffId).changes) > 0;
     }
 
     /**

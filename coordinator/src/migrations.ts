@@ -141,6 +141,14 @@ export const MIGRATIONS: IMigration[] = [
                 failed TINYINT NOT NULL
             ) ${TABLE}`
         ]
+    },
+    {
+        id: 7,
+        name: 'the administrator flag of a coordinator account (ADR 0030)',
+        statements: [
+            // Existing accounts are not administrators.
+            'ALTER TABLE coordinator_accounts ADD COLUMN administrator TINYINT NOT NULL DEFAULT 0'
+        ]
     }
 ];
 
