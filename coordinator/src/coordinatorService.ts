@@ -11,6 +11,7 @@ import {
     joinEntry,
     moveEntry,
     questionnaireEntry,
+    reopenEntry,
     stageEntry,
     unrecordedEntry,
     videoEntry
@@ -18,11 +19,13 @@ import {
 import { type IAppointment, type IAppointmentSource, type IDayAppointmentSource, appointmentKey } from './his.ts';
 import { signToken } from './jwt.ts';
 import { log } from './log.ts';
-import { localDate, nextMidnight } from './midnight.ts';
+import { lastMidnight, localDate, nextMidnight } from './midnight.ts';
 import { MoveEffects } from './moveEffects.ts';
 import { type IBypassDay, type INhsoChecker, type NhsoStatus, bypassCsv, dayOf } from './nhso.ts';
 import { type ILayoutRefusal, type ILayoutSource, buildLayout, checkLayout } from './layout.ts';
-import { DONE, allStages, findPathway, pathwaysOf, resolvePathway, stageName, strandedStages } from './pathways.ts';
+import {
+    DONE, EXAMINATION, allStages, findPathway, pathwaysOf, resolvePathway, stageName, strandedStages
+} from './pathways.ts';
 import type { Prosody } from './prosody.ts';
 import {
     type IPatientQuestionnaire,
@@ -945,7 +948,7 @@ export class CoordinatorService {
             const encounter = this._state.encounters.find(e => e.id === encounterId);
             const from = encounter?.stage;
             const pathwayStages = encounter && (findPathway(this.layout, encounter.pathway)?.stages ?? []).map(s => s.id);
-            const result = step(this._state, { at, encounterId, pathwayStages, stage, type: 'change_stage' });
+            const result = step(this._state, { at, encounterId, issuer, pathwayStages, stage, type: 'change_stage' });
 
             this._commit(result.state);
             this._audit(stageEntry({
@@ -954,6 +957,113 @@ export class CoordinatorService {
 
             return result;
         });
+    }
+
+    /**
+     * Reopens an encounter that was marked done today (ADR 0032): it goes back to the stage before done, at its old
+     * place in that stage's queue. Refused, in this order, when there is no such encounter, when it is not done today,
+     * when its patient has another open encounter and when the stage before done has left its pathway. Audited.
+     *
+     * @param {string} encounterId - The encounter.
+     * @param {string} issuer - The coordinator's verified identity id.
+     * @returns {Promise<Object>} The encounter and its place in its queue, or why it was refused.
+     */
+    reopenEncounter(encounterId: string, issuer: string): Promise<{
+        blocking?: IEncounter;
+        encounter?: IEncounter;
+        queuePosition?: number;
+        refused?: 'hn_has_open_encounter' | 'not_done_today' | 'stage_not_in_pathway' | 'unknown_encounter';
+    }> {
+        return this._serial(async () => {
+            this._opts.store.checkWritable();
+
+            const at = new Date();
+            const found = this._state.encounters.find(e => e.id === encounterId);
+            const doneAt = found?.stage === DONE && !found.unfinished ? found.history.at(-1)?.at : undefined;
+            const doneToday = doneAt !== undefined
+                && doneAt.getTime() >= lastMidnight(at, this._opts.timeZone).getTime();
+            const result = found && doneToday
+                ? step(this._state, { at, encounterId, pathwayStages: this.pathwayStages(found.pathway), type: 'reopen_encounter' })
+                : undefined;
+            let refused: 'hn_has_open_encounter' | 'not_done_today' | 'stage_not_in_pathway' | 'unknown_encounter' | undefined;
+
+            if (!found) {
+                refused = 'unknown_encounter';
+            } else if (!result || result.refused === 'not_done') {
+                refused = 'not_done_today';
+            } else if (result.refused === 'hn_has_open_encounter' || result.refused === 'stage_not_in_pathway') {
+                refused = result.refused;
+            }
+            if (refused || !result?.encounter) {
+                this._audit(reopenEntry({ at, encounterId, issuer, outcome: 'refused', reason: refused }));
+
+                return { blocking: result?.blocking, refused };
+            }
+
+            this._commit(result.state);
+            this._audit(reopenEntry({ at, encounterId, issuer, outcome: 'ok', to: result.encounter.stage }));
+
+            return { encounter: result.encounter, queuePosition: this._queuePlace(result.encounter) };
+        });
+    }
+
+    /**
+     * An open encounter's place in its stage's queue, counted from 1; in examination, in its doctor's queue.
+     *
+     * @param {IEncounter} encounter - The encounter.
+     * @returns {number|undefined}
+     */
+    private _queuePlace(encounter: IEncounter): number | undefined {
+        const now = new Date();
+        const entries = encounter.stage === EXAMINATION
+            ? (encounter.doctor === undefined
+                ? examinationQueues(this._state, now).unassigned
+                : examinationQueues(this._state, now).doctors[encounter.doctor])
+            : queues(this._state, now, [ encounter.stage ])[encounter.stage];
+        const index = entries?.findIndex(e => e.encounterId === encounter.id) ?? -1;
+
+        return index < 0 ? undefined : index + 1;
+    }
+
+    /**
+     * The encounters marked done today, newest first, for the screen's done lane (ADR 0032): the stage before done,
+     * when and by whom, and whether the patient is still in their room. An encounter the midnight close ended is not
+     * done.
+     *
+     * @param {IRoom[]} rooms - The rooms now.
+     * @returns {Object[]}
+     */
+    doneToday(rooms: IRoom[]) {
+        const start = lastMidnight(new Date(), this._opts.timeZone).getTime();
+
+        return this._state.encounters
+            .filter(e => e.stage === DONE && !e.unfinished && e.history.length > 1
+                && (e.history.at(-1)?.at.getTime() ?? 0) >= start)
+            .sort((a, b) => b.stageStartedAt.getTime() - a.stageStartedAt.getTime())
+            .map(e => {
+                const before = e.history[e.history.length - 2];
+                const name = (stage: string) => stageName(this.layout, e.pathway, stage);
+                const staff = e.doneBy && e.doneBy !== 'system' ? this._opts.store.coordinatorAccount(e.doneBy) : undefined;
+
+                return {
+                    appointmentTime: e.appointmentTime,
+                    center: e.center,
+                    clinic: e.clinic,
+                    doctor: e.doctor,
+                    doneAt: e.stageStartedAt,
+                    doneBy: e.doneBy,
+                    doneByName: staff?.name,
+                    encounterId: e.id,
+                    history: e.history.map(h => ({ ...h, name: name(h.stage) })),
+                    hn: e.hn,
+                    inRoom: rooms.some(r => r.kind === 'patient' && sameRoom(r.name, e.hn)
+                        && r.occupants.some(o => o.role === 'patient')),
+                    pathwayStages: this.pathwayStages(e.pathway),
+                    stageBefore: before.stage,
+                    stageBeforeName: name(before.stage),
+                    startedAt: e.startedAt
+                };
+            });
     }
 
     /**

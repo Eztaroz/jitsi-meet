@@ -149,6 +149,13 @@ export const MIGRATIONS: IMigration[] = [
             // Existing accounts are not administrators.
             'ALTER TABLE coordinator_accounts ADD COLUMN administrator TINYINT NOT NULL DEFAULT 0'
         ]
+    },
+    {
+        id: 8,
+        name: 'who marked an encounter done, kept until it is reopened (ADR 0032)',
+        statements: [
+            'ALTER TABLE encounters ADD COLUMN done_by VARCHAR(255) NULL'
+        ]
     }
 ];
 

@@ -26,6 +26,9 @@ export interface IEncounter {
     /** The doctor of the encounter: a staff member's verified identity id. Examination queues are per doctor. */
     doctor?: string;
 
+    /** Who marked the encounter done: a staff id, or `system`. Set at done, cleared at reopening (ADR 0032). */
+    doneBy?: string;
+
     /** Every stage the encounter has been in, with when it entered it. */
     history: { at: Date; stage: Stage; }[];
     hn: string;
@@ -174,6 +177,18 @@ export type RulesEvent = { at: Date; } & (
         pathwayStages?: readonly string[];
         stage: Stage;
         type: 'change_stage';
+
+        /** Who asks: `system`, or a coordinator's id; kept as `doneBy` when the stage is `done`. */
+        issuer?: string;
+    }
+
+    /** A done encounter goes back to the stage before done (ADR 0032). */
+    | {
+        encounterId: string;
+
+        /** The stage ids of the encounter's pathway; the default pathway's when unset. */
+        pathwayStages?: readonly string[];
+        type: 'reopen_encounter';
     }
 
     /** The day ends: the encounters still open are closed as unfinished. */
@@ -207,7 +222,10 @@ export interface IStep {
     move?: IMove;
 
     /** Why a request to change a stage was refused. */
-    refused?: 'encounter_closed' | 'stage_not_in_pathway' | 'unknown_center' | 'unknown_clinic' | 'unknown_encounter';
+    /** The open encounter of the same HN that stops a reopening. */
+    blocking?: IEncounter;
+    refused?: 'encounter_closed' | 'hn_has_open_encounter' | 'not_done' | 'stage_not_in_pathway' | 'unknown_center'
+        | 'unknown_clinic' | 'unknown_encounter';
     state: IState;
 }
 
@@ -358,6 +376,53 @@ function sameParticipant(a: IMove, b: Pick<IMove, 'endpointId' | 'identityId' | 
  */
 function enter(encounter: IEncounter, stage: Stage, at: Date): IEncounter {
     return { ...encounter, history: [ ...encounter.history, { at, stage } ], stage, stageStartedAt: at };
+}
+
+/**
+ * Reopens a done encounter: takes the `done` out of its history and puts it back in the stage before, at the time it
+ * entered it, so that it returns to its old place in that stage's queue. Not a stage change: no `enter()` (ADR 0032).
+ *
+ * @param {IState} state - The state.
+ * @param {RulesEvent} event - The request.
+ * @returns {IStep}
+ */
+function reopenEncounter(state: IState, event: RulesEvent & { type: 'reopen_encounter'; }): IStep {
+    const encounter = state.encounters.find(e => e.id === event.encounterId);
+
+    if (!encounter) {
+        return { commands: [], refused: 'unknown_encounter', state };
+    }
+
+    const before = encounter.history.length > 1 && encounter.stage === DONE && !encounter.unfinished
+        ? encounter.history[encounter.history.length - 2]
+        : undefined;
+
+    if (!before) {
+        return { commands: [], refused: 'not_done', state };
+    }
+
+    const blocking = state.encounters.find(e => e.hn === encounter.hn && e.stage !== DONE);
+
+    if (blocking) {
+        return { blocking, commands: [], refused: 'hn_has_open_encounter', state };
+    }
+    if (!(event.pathwayStages ?? DEFAULT_PATHWAY.stages.map(s => s.id)).includes(before.stage)) {
+        return { commands: [], refused: 'stage_not_in_pathway', state };
+    }
+
+    const { doneBy: _doneBy, ...rest } = encounter;
+    const changed: IEncounter = {
+        ...rest,
+        history: encounter.history.slice(0, -1),
+        stage: before.stage,
+        stageStartedAt: before.at
+    };
+
+    return {
+        commands: [],
+        encounter: { ...changed, created: false },
+        state: { ...state, encounters: state.encounters.map(e => e === encounter ? changed : e) }
+    };
 }
 
 /**
@@ -539,7 +604,8 @@ export function step(state: IState, event: RulesEvent, newId: () => string = ran
             return { commands: [], refused: 'stage_not_in_pathway', state };
         }
 
-        const changed = enter(encounter, event.stage, event.at);
+        const entered = enter(encounter, event.stage, event.at);
+        const changed = event.stage === DONE ? { ...entered, doneBy: event.issuer ?? 'system' } : entered;
 
         return {
             commands: [],
@@ -547,6 +613,8 @@ export function step(state: IState, event: RulesEvent, newId: () => string = ran
             state: { ...state, encounters: state.encounters.map(e => e === encounter ? changed : e) }
         };
     }
+    case 'reopen_encounter':
+        return reopenEncounter(state, event);
     case 'set_doctor': {
         const encounter = state.encounters.find(e => e.id === event.encounterId);
 

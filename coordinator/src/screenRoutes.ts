@@ -7,6 +7,7 @@ import { stripTypeScriptTypes } from 'node:module';
 
 import { AuthMedPsuError, type IAuthMedPsuConfig, authorizeUrl, newPkce, signedInUser } from './authMedPsu.ts';
 import type { CoordinatorService } from './coordinatorService.ts';
+import { encounterBody } from './encounterBody.ts';
 import { HttpError, send } from './http.ts';
 import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
@@ -113,7 +114,7 @@ function screenTelemed(service: CoordinatorService, rooms: IRoom[]) {
 
 /** What the list gives of each telemed appointment, which names a patient: nothing else of it is sent. */
 const LISTED_FIELDS = [
-    'card', 'clinic', 'doctorCode', 'hn', 'lateMinutes', 'name', 'stage', 'status', 'time'
+    'card', 'clinic', 'doctorCode', 'doneCard', 'hn', 'lateMinutes', 'name', 'stage', 'status', 'time'
 ] as const satisfies readonly (keyof ITelemedState)[];
 
 /**
@@ -431,6 +432,7 @@ export function createScreenRoutes({ act, screen, service, sso }: {
                     centers: service.centers(),
                     clinics: service.clinics(),
                     coordinator,
+                    done: service.doneToday(rooms),
                     examination: {
                         doctors: eachOnScreen(examination.doctors),
                         unassigned: onScreen(examination.unassigned)
@@ -501,6 +503,30 @@ export function createScreenRoutes({ act, screen, service, sso }: {
                 const { refused, token: joinToken } = await service.joinRoom(coordinator, room);
 
                 send(res, refused ? 409 : 200, refused ? { error: refused } : { token: joinToken });
+
+                return;
+            }
+            // Reopening is the screen's own: the hospital system's routes do not have it (ADR 0032).
+            const reopening = req.method === 'POST' ? /^\/encounters\/([^/]+)\/reopen$/u.exec(route) : null;
+
+            if (reopening) {
+                const { blocking, encounter, queuePosition, refused } = await service.reopenEncounter(
+                    decodeURIComponent(reopening[1]), coordinator.id);
+
+                if (refused === 'unknown_encounter') {
+                    send(res, 404, { error: refused });
+                } else if (refused === 'hn_has_open_encounter' && blocking) {
+                    send(res, 409, {
+                        clinic: blocking.clinic,
+                        encounterId: blocking.id,
+                        error: refused,
+                        stage: blocking.stage
+                    });
+                } else if (refused) {
+                    send(res, 409, { error: refused });
+                } else {
+                    send(res, 200, { ...encounterBody(service, encounter?.id as string), queuePosition });
+                }
 
                 return;
             }
