@@ -404,6 +404,23 @@ export class MariaDbStore implements IStore {
     }
 
     /**
+     * Sets or clears the administrator flag of an account.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {boolean} administrator - The flag.
+     * @returns {boolean} Whether there was such an account.
+     */
+    setCoordinatorAdministrator(staffId: string, administrator: boolean): boolean {
+        // Asked first: an UPDATE that sets a flag already set may count no row, and it must still say there was one.
+        if (!this.coordinatorAccount(staffId)) {
+            return false;
+        }
+        this._client.query('UPDATE coordinator_accounts SET administrator = ? WHERE staff_id = ?', [ administrator ? 1 : 0, staffId ]);
+
+        return true;
+    }
+
+    /**
      * Reads the NHSO bypass days from one day to another.
      *
      * @param {string} from - The first day, as `YYYY-MM-DD`, included.

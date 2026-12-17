@@ -143,7 +143,7 @@ function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?:
 export interface IScreenSso {
 
     /** Who may: the coordinator accounts, kept by hand. */
-    accounts: Pick<IStore, 'coordinatorAccount' | 'noteCoordinatorSignIn'>;
+    accounts: Pick<IStore, 'audit' | 'coordinatorAccount' | 'noteCoordinatorSignIn'>;
     authMedPsu: IAuthMedPsuConfig;
 
     /** The fetch AuthMedPSU is asked with; tests bring their own. */
@@ -336,7 +336,7 @@ export function createScreenRoutes({ act, screen, service, sso }: {
                 throw new SignInError('not_a_coordinator');
             }
 
-            return { id: session.id, name: session.name ?? account.name };
+            return { ...account.administrator ? { administrator: true } : {}, id: session.id, name: session.name ?? account.name };
         }
         if (!screen) {
             throw new SignInError('unsupported_algorithm');

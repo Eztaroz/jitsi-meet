@@ -10,13 +10,28 @@ import { backendSafeRoomName } from './roomName.ts';
 import { type ILayout, stationsOf } from './rooms.ts';
 import type { IMove, Stage } from './rules.ts';
 
+/** What the audit log keeps of a coordinator account, before and after a change. */
+export interface IAccountSnapshot {
+    administrator: boolean;
+    name?: string;
+}
+
+/** The issuer of the changes the accounts command line makes. */
+export const COMMAND_LINE = 'command-line';
+
 export interface IAuditEntry {
 
     /**
      * For a video entry, what was asked: `play`, `stop` or `choose` (the video of a stage). For an NHSO bypass day,
      * `declare` or `cancel` (ADR 0020).
      */
-    action?: 'cancel' | 'choose' | 'declare' | 'play' | 'stop';
+    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'declare' | 'play' | 'remove' | 'stop' | 'unadmin';
+
+    /** For a change of an account, what it was afterwards; null when it no longer exists. */
+    after?: IAccountSnapshot | null;
+
+    /** For a change of an account, what it was before; null when it did not exist. */
+    before?: IAccountSnapshot | null;
     at: Date;
 
     /** How many surveys, or encounters of bypass days, an export held. */
@@ -37,7 +52,7 @@ export interface IAuditEntry {
 
     /** `system` for the hospital's system, or a coordinator's verified identity id. */
     issuer: string;
-    kind: 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
+    kind: 'account' | 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
         | 'questionnaire_sent' | 'reopen' | 'stage' | 'survey_export' | 'video';
 
     /** For an export of the NHSO bypass days, its last day, as `YYYY-MM-DD`. */
@@ -59,6 +74,9 @@ export interface IAuditEntry {
 
     /** For a video choice, the stage it is for. */
     stage?: string;
+
+    /** For a change of an account, its staff id. */
+    target?: string;
     to?: Stage;
 
     /** For a video entry, the video's id in the catalogue. */
@@ -246,4 +264,22 @@ export function callNextEntry({ at, encounterId, issuer, outcome, reason }: {
  */
 export function unrecordedEntry({ at, encounterId, reason }: { at: Date; encounterId: string; reason: string; }): IAuditEntry {
     return { at, encounterId, issuer: 'system', kind: 'consultation_unrecorded', outcome: 'unrecorded', reason };
+}
+
+/**
+ * The entry of a change of a coordinator account: added, removed, made an administrator or not. It names the account's
+ * staff id, a staff member's and not a patient's.
+ *
+ * @param {Object} options - Options.
+ * @returns {IAuditEntry}
+ */
+export function accountEntry({ action, after, at, before, issuer, target }: {
+    action: 'add' | 'admin' | 'remove' | 'unadmin';
+    after: IAccountSnapshot | null;
+    at: Date;
+    before: IAccountSnapshot | null;
+    issuer: string;
+    target: string;
+}): IAuditEntry {
+    return { action, after, at, before, issuer, kind: 'account', outcome: 'ok', target };
 }

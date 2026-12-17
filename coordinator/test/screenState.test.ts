@@ -16,6 +16,7 @@ import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
 import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
+import { sessionKeyFrom, signSession } from '../src/screenSession.ts';
 import { Store } from '../src/store.ts';
 
 const pair = () => generateKeyPairSync('rsa', {
@@ -25,6 +26,8 @@ const pair = () => generateKeyPairSync('rsa', {
 });
 const hospital = pair();
 const own = pair();
+
+const SESSION_KEY = sessionKeyFrom('api-secret');
 
 const stagesOf = (...ids: string[]) => ids.map(id => ({ id, name: id.toUpperCase() }));
 
@@ -160,7 +163,20 @@ describe('the state of the coordinator screen', () => {
                 keyFor: async () => hospital.publicKey,
                 marker: parseRoleMarker('user.hospital_role=coordinator', 'X') as never
             },
-            service
+            service,
+            sso: {
+                accounts: store,
+                authMedPsu: {
+                    baseUrl: 'https://auth.example',
+                    clientId: 'client-1',
+                    loginPage: 'https://auth.example/auth/authorize',
+                    redirectUri: 'https://meet.example/coordinator/screen/sso/callback',
+                    scopes: 'profile',
+                    timeoutMs: 1000
+                },
+                sessionKey: SESSION_KEY,
+                sessionTtlMs: 3600_000
+            }
         });
         const now = Math.floor(Date.now() / 1000);
         const jwt = signToken({
@@ -222,6 +238,40 @@ describe('the state of the coordinator screen', () => {
 
         assert.equal(response.status, 503);
         assert.deepEqual(await response.json(), { error: 'database' });
+    });
+
+    describe('who the coordinator is', () => {
+        beforeEach(() => open(LAYOUT));
+
+        /** Reads the state signed in with a session of AuthMedPSU's sign-in. */
+        const stateOf = async (id: string) => {
+            const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/screen/api/state`,
+                { headers: { authorization: `Bearer ${signSession({ id, name: `name of ${id}` }, SESSION_KEY, 3600_000)}` } });
+
+            assert.equal(response.status, 200);
+
+            return (await response.json() as { coordinator: Record<string, unknown>; }).coordinator;
+        };
+
+        it('says an administrator is one, and nobody else, so that the screen shows its button to them alone', async () => {
+            store.addCoordinatorAccount({ addedAt: new Date(), staffId: 'admin-1' });
+            store.addCoordinatorAccount({ addedAt: new Date(), staffId: 'plain-1' });
+            store.setCoordinatorAdministrator('admin-1', true);
+
+            assert.deepEqual(await stateOf('admin-1'), { administrator: true, id: 'admin-1', name: 'name of admin-1' });
+            assert.deepEqual(await stateOf('plain-1'), { id: 'plain-1', name: 'name of plain-1' });
+
+            // The flag is read at each request.
+            store.setCoordinatorAdministrator('admin-1', false);
+            assert.deepEqual(await stateOf('admin-1'), { id: 'admin-1', name: 'name of admin-1' });
+        });
+
+        it('never says it of a coordinator who came in with the hospital issuer\'s token', async () => {
+            store.addCoordinatorAccount({ addedAt: new Date(), staffId: 'coord-1' });
+            store.setCoordinatorAdministrator('coord-1', true);
+
+            assert.equal('administrator' in (await (await read()).json() as { coordinator: object; }).coordinator, false);
+        });
     });
 
     describe('of a center with clinics', () => {

@@ -26,6 +26,7 @@ import {
 } from './refusals.ts';
 import type { IMove } from './rules.ts';
 import type { ICoordinatorAuth } from './screenAuth.ts';
+import { createAdminRoutes } from './adminRoutes.ts';
 import { type IScreenSso, createScreenRoutes } from './screenRoutes.ts';
 import { createStaffRoutes } from './staffRoutes.ts';
 import { createSurveyRoutes } from './surveyRoutes.ts';
@@ -384,6 +385,7 @@ export function createApi({ build, holdsLock, pipelineSecret, screen, secret, se
     }
 
     const handleScreen = createScreenRoutes({ act, screen, service, sso });
+    const handleAdmin = createAdminRoutes({ sso: sso && { accounts: sso.accounts, sessionKey: sso.sessionKey } });
     const handleSurvey = createSurveyRoutes({ auth: survey, service });
     const handleStaff = createStaffRoutes({ auth: staff, service });
 
@@ -402,6 +404,11 @@ export function createApi({ build, holdsLock, pipelineSecret, screen, secret, se
 
         const path = new URL(req.url ?? '/', 'http://localhost').pathname;
 
+        if (path === '/admin' || path.startsWith('/admin/')) {
+            await handleAdmin(req, res, scheme === 'Bearer' ? token : undefined);
+
+            return;
+        }
         if (path.startsWith('/screen')) {
             await handleScreen(req, res, scheme === 'Bearer' ? token : undefined);
 

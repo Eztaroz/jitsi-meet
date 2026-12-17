@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 
 import type { Participant } from './Participant';
 import { config } from './TestsConfig';
@@ -474,4 +475,44 @@ export async function withServiceLog<T>(step: () => Promise<T>): Promise<T> {
         throw new Error(`${message}\nFailed after ${Date.now() - since.getTime()} ms. Service log since the step began:\n${logs}`,
             { cause: error });
     }
+}
+
+/**
+ * Runs the accounts command line in the coordinator service's container, as an operator would on the host (ADR 0030).
+ *
+ * @param {string[]} args - The command and its arguments, as `add 12345 Name`.
+ * @returns {string} What it printed.
+ */
+export function accountsCommand(...args: string[]): string {
+    return execFileSync('docker', [ 'exec', config.coordinator.container ?? '', 'node', '--disable-warning=ExperimentalWarning',
+        'src/coordinatorAccountsMain.ts', ...args ], { encoding: 'utf8', stdio: 'pipe' });
+}
+
+/**
+ * Tells whether the service offers the sign-in through AuthMedPSU: the admin page opens to its sessions alone.
+ *
+ * @returns {Promise<boolean>}
+ */
+export async function offersSso(): Promise<boolean> {
+    return (await (await callCoordinator('/screen/sign-in', {}, '')).json() as { sso?: boolean; }).sso === true;
+}
+
+/**
+ * Returns a session token such as the service gives a coordinator who signed in through AuthMedPSU, signed with the
+ * service's session key: `COORDINATOR_SCREEN_SESSION_KEY`, or the key derived from the API secret.
+ *
+ * @param {string} id - The staff id.
+ * @param {string} name - The name.
+ * @returns {string}
+ */
+export function sessionTokenOf(id: string, name: string): string {
+    const key = config.coordinator.sessionKey
+        ?? createHmac('sha256', config.coordinator.apiSecret ?? '').update('coordinator screen session')
+            .digest();
+    const seconds = Math.floor(Date.now() / 1000);
+    const input = `${Buffer.from(JSON.stringify({ alg: 'HS256', kid: 'coordinator-screen-session', typ: 'JWT' })).toString('base64url')}.${
+        Buffer.from(JSON.stringify({ exp: seconds + 3600, iat: seconds, name, sub: id })).toString('base64url')}`;
+
+    return `${input}.${createHmac('sha256', key).update(input)
+        .digest('base64url')}`;
 }

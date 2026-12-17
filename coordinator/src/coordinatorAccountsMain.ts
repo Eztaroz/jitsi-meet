@@ -3,12 +3,15 @@
  *
  *   node src/coordinatorAccountsMain.ts add <staff id> [<name>]
  *   node src/coordinatorAccountsMain.ts remove <staff id>
+ *   node src/coordinatorAccountsMain.ts admin <staff id>
+ *   node src/coordinatorAccountsMain.ts unadmin <staff id>
  *   node src/coordinatorAccountsMain.ts list
  *
  * Run it where the service's database settings are, for example in its container:
  * `docker exec <the coordinator container> node --disable-warning=ExperimentalWarning src/coordinatorAccountsMain.ts list`.
  * It writes to the same database as the running service, MariaDB when `COORDINATOR_MARIADB_HOST` is set and the SQLite
- * file in `COORDINATOR_DATA_DIR` otherwise; a removal takes effect at the coordinator's next request.
+ * file in `COORDINATOR_DATA_DIR` otherwise; a removal, or taking the administrator flag away, takes effect at the next
+ * request. Its changes go to the audit log, named as the command line.
  */
 import { mariaDbConfig } from './config.ts';
 import { runCoordinatorAccounts } from './coordinatorAccounts.ts';
