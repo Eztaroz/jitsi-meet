@@ -1,0 +1,1524 @@
+<!doctype html>
+<!--
+    PROTOTYPE, throwaway. Not part of the coordinator's screen and never served: screenRoutes.ts serves only the files
+    it names. Open this file straight in a browser (double-click it).
+
+    Question it answers (wayfinder ticket #70, "How an administrator edits the layout on the admin page"): how does an
+    administrator find, add, rename, change, reorder and remove the parts of the layout (centers, clinics, stations,
+    pathways and their stages, questionnaires, waiting videos) in the admin page's Layout tab; how does the page show a
+    change refused because a part is still in use, one refused by a layout rule, and one refused because another
+    administrator saved first (409); and are removed parts shown?
+
+    Three variants of the Layout tab, and the verdict D, inside the admin page frame that won ticket #63 (prototype/admin-page, variant A),
+    switchable via `?variant=A|B|C|D`, the floating bar at the bottom, or the arrow keys:
+      A  Tree and form. A tree of every part on the left, one part's form on the right with its own Save button: each
+         save is one change. What uses the part is shown on the form before you try to remove it. Removed parts appear
+         in the tree, struck through, behind a "show removed" switch.
+      B  Tables and a draft. One center at a time as tables (clinics, stations) and pathway columns; every edit goes
+         into a draft, highlighted, and one "review and save" sends the whole draft as one change. A 409 offers to put
+         your draft on top of the newer layout. Removed parts sit folded at the foot of each table.
+      C  The pathway drawn. A center drawn like the coordinator's board: each pathway a lane of stage boxes with the
+         stations serving them and its clinics; every edit saves at once, as an account's ticks do. Removed parts are
+         not shown, only in History.
+
+      D  The verdict: B's draft and tables (clinics, stations) with C's pathway drawn as lanes of stage boxes, edited
+         into the draft; a "ขั้น" tab holds the stage catalog.
+
+    Verdict (2026-12-17, with the user): D. Every edit goes into a draft saved at once after a review; a 409 offers to
+    put the draft on the newer layout, part by part, the other administrator's value winning where both changed a
+    part. Centers, stations and pathways get a shown name. A stage's name lives in one deployment-wide catalog (id and
+    name) and pathways pick stages from it. After the verdict the catalog is in the shared model, so A to C can no
+    longer rename a stage in a pathway. The resolution is on GitLab #70.
+
+    Settled before the prototype (tickets #68, #63): administrators edit the layout and changes take effect at once;
+    ids and a station's lounge are fixed once made; removing a part in use is refused naming what uses it; `waiting`
+    and `done` start and end every pathway and only their names change; the `default` pathway cannot be removed;
+    video files are not uploaded, only the list is edited; the layout has one version, a save carrying an older one is
+    refused with 409 and the page reloads. Refusals show in a toast.
+    Assumed here, to confirm: centers, stations and pathways get a shown name (the rooms file gives them only an id).
+    All data is fake and lives in memory; nothing is saved. The bar's "another administrator saves" button changes the
+    layout behind the page's back, to try a 409.
+-->
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>ผังบริการ (prototype)</title>
+    <link rel="stylesheet" href="screen.css">
+    <style>
+        body { padding-bottom: 130px; }
+        button, select, input { font: inherit; }
+        button { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--text); cursor: pointer; font-weight: 600; min-height: 2.3rem; padding: 4px 14px; }
+        button:hover { border-color: var(--accent); }
+        button.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+        button.primary:hover { background: var(--accent-hover); }
+        button.danger { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+        button.ghost { background: transparent; border-color: transparent; }
+        button.ghost:hover { background: var(--surface-2); }
+        button.tiny { min-height: 0; padding: 1px 7px; font-size: .85rem; }
+        button.link { background: none; border: 0; color: var(--accent); min-height: 0; padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+        button:disabled { cursor: not-allowed; opacity: .4; }
+        input[type='text'], input[type='search'], select { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); color: var(--text); padding: 5px 9px; min-width: 0; }
+        input:disabled, select:disabled { background: var(--surface-2); color: var(--muted); }
+        input[type='checkbox'] { accent-color: var(--accent); height: 1.05rem; width: 1.05rem; }
+        h2 { font-size: 1.15rem; margin: 0; }
+        h3 { font-size: 1rem; margin: 0; }
+        code { font-size: .85em; }
+        .muted { color: var(--muted); }
+        .small { font-size: .85rem; }
+        .row { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
+        .grow { flex: 1; }
+        .chip { align-items: center; background: var(--surface-3); border-radius: 999px; display: inline-flex; font-size: .85rem; font-weight: 600; gap: 4px; padding: 1px 10px; white-space: nowrap; }
+        .chip.admin { background: var(--lounge-soft); color: var(--lounge); }
+        .chip.warn { background: var(--warn-soft); color: var(--warn); }
+        .chip.ok { background: var(--ok-soft); color: var(--ok); }
+        .chip.gone { background: var(--danger-soft); color: var(--danger); }
+        .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+        .open-q { background: #fff8d6; border: 1px dashed #c9a400; border-radius: 8px; color: #5a4800; font-size: .85rem; padding: 6px 10px; }
+        .open-q::before { content: 'คำถามเปิด: '; font-weight: 700; }
+        .placeholder { border: 2px dashed var(--line-strong); border-radius: var(--radius); color: var(--muted); padding: 32px; text-align: center; }
+        .field { display: grid; gap: 5px; }
+        .field > .lbl { color: var(--muted); font-size: .85rem; font-weight: 700; }
+        .locked { background: var(--surface-2); border-radius: 6px; font-family: ui-monospace, monospace; padding: 4px 9px; justify-self: start; }
+        .problems { background: var(--danger-soft); border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); border-radius: 8px; color: var(--danger); display: grid; gap: 4px; padding: 10px 12px; }
+        .problems ul { margin: 0; padding-left: 20px; }
+        .usage { background: var(--surface-2); border-radius: 8px; display: grid; font-size: .88rem; gap: 4px; padding: 8px 12px; }
+        .usage ul { margin: 0; padding-left: 20px; }
+        .gonenote { background: var(--surface-2); border-left: 4px solid var(--faint); border-radius: 6px; color: var(--muted); font-size: .9rem; padding: 8px 12px; }
+
+        /* Admin page frame (ticket #63, variant A) */
+        .ad-top { align-items: center; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; gap: 14px; padding: 10px 22px; }
+        .ad-top .title { font-size: 1.15rem; font-weight: 700; }
+        .ad-top .me { margin-left: auto; }
+        main.ad { margin: 0 auto; max-width: 1360px; padding: 18px 22px; }
+        .tabs { border-bottom: 1px solid var(--line); display: flex; gap: 4px; margin-bottom: 14px; }
+        .tabs button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); padding: 6px 16px; }
+        .tabs button[aria-selected='true'] { border-bottom-color: var(--accent); color: var(--text); }
+        .verline { align-items: center; color: var(--muted); display: flex; font-size: .85rem; gap: 10px; margin-bottom: 12px; }
+        table.hist { background: var(--surface); border: 1px solid var(--line); border-collapse: collapse; width: 100%; }
+        table.hist th, table.hist td { border-bottom: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+        table.hist th { background: var(--surface-2); color: var(--muted); font-size: .85rem; }
+
+        .toast { border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); font-weight: 600; left: 50%; max-width: 760px; padding: 12px 16px; position: fixed; top: 16px; transform: translateX(-50%); z-index: 90; white-space: pre-line; }
+        .toast.refused { background: var(--danger); color: #fff; }
+        .toast.ok { background: var(--ok); color: #fff; }
+        .modal-back { background: rgb(13 23 34 / 40%); inset: 0; position: fixed; z-index: 80; display: grid; place-items: center; }
+        .modal { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-lg); display: grid; gap: 14px; max-height: 88vh; max-width: 94vw; overflow: auto; padding: 20px 22px; width: 600px; }
+        .modal.wide { width: 860px; }
+
+        /* Shared editors */
+        .stagelist { display: grid; gap: 4px; }
+        .stagerow { align-items: center; display: grid; gap: 6px; grid-template-columns: 62px minmax(120px, 1fr) 110px 150px 34px; }
+        .stagerow.fixed input { background: var(--surface-2); }
+        .qrow { align-items: center; display: grid; gap: 6px; grid-template-columns: 1fr 110px 110px 34px; }
+        .ticks { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+        .ticks label { align-items: center; display: flex; gap: 5px; }
+
+        /* ---------- A: tree and form ---------- */
+        .lA { align-items: start; display: grid; gap: 18px; grid-template-columns: 320px minmax(0, 1fr); }
+        .tree { display: grid; gap: 1px; max-height: calc(100vh - 230px); overflow: auto; padding: 10px; position: sticky; top: 12px; }
+        .tree .ctr { background: none; border: 0; font-weight: 700; justify-content: start; padding: 4px 6px; text-align: left; }
+        .tree .grp { align-items: center; color: var(--muted); display: flex; font-size: .78rem; font-weight: 700; justify-content: space-between; margin: 5px 0 1px 20px; }
+        .tree .item { background: none; border: 0; border-radius: 6px; font-weight: 500; min-height: 0; padding: 3px 8px 3px 32px; text-align: left; }
+        .tree .item.top { padding-left: 20px; }
+        .tree .item[aria-current='true'] { background: var(--accent-soft); color: var(--accent); }
+        .tree .item.removed, .tree .ctr.removed { color: var(--faint); text-decoration: line-through; }
+        .tree .sec { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
+        .formA { display: grid; gap: 14px; padding: 18px 20px; }
+        .formA .foot { border-top: 1px solid var(--line); padding-top: 12px; }
+
+        /* ---------- B: tables and a draft ---------- */
+        .subnav { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+        .subnav button[aria-pressed='true'] { background: var(--accent); border-color: transparent; color: var(--on-accent); }
+        .subnav .dot { background: var(--warn); border-radius: 50%; display: inline-block; height: 8px; margin-left: 6px; width: 8px; }
+        .sectB { display: grid; gap: 8px; margin-bottom: 22px; }
+        table.tbl { background: var(--surface); border: 1px solid var(--line); border-collapse: collapse; width: 100%; }
+        table.tbl th, table.tbl td { border-bottom: 1px solid var(--line); padding: 5px 8px; text-align: left; vertical-align: middle; }
+        table.tbl th { background: var(--surface-2); color: var(--muted); font-size: .82rem; }
+        table.tbl td.chg input, table.tbl td.chg select, table.tbl td.chg .ticks { background: #fff3c4; outline: 2px solid #e2b600; border-radius: 6px; }
+        table.tbl tr.new td { background: var(--ok-soft); }
+        table.tbl tr.goner td { background: var(--danger-soft); }
+        table.tbl tr.goner input, table.tbl tr.goner select { text-decoration: line-through; }
+        table.tbl tr.past td { color: var(--faint); font-size: .85rem; }
+        table.tbl input[type='text'] { width: 100%; }
+        .pwcols { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); }
+        .pwcols .card { display: grid; gap: 10px; padding: 12px 14px; }
+        .pwcols .card.chg { box-shadow: 0 0 0 2px #e2b600; }
+        .pwcols .card.new { box-shadow: 0 0 0 2px var(--ok); }
+        .pwcols .card.goner { box-shadow: 0 0 0 2px var(--danger); opacity: .7; }
+        .draftbar { align-items: center; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); bottom: 66px; box-shadow: var(--shadow-lg); display: flex; gap: 12px; left: 50%; padding: 10px 16px; position: fixed; transform: translateX(-50%); width: min(980px, 94vw); z-index: 60; }
+        .draftbar.dirty { border-color: #e2b600; box-shadow: 0 0 0 3px #fff3c4, var(--shadow-lg); }
+        .difflist { display: grid; gap: 4px; margin: 0; padding-left: 20px; }
+
+        /* ---------- C: the pathway drawn ---------- */
+        .lC { align-items: start; display: grid; gap: 18px; grid-template-columns: 220px minmax(0, 1fr); }
+        .ctrlist { display: grid; gap: 6px; }
+        .ctrlist button { justify-content: start; text-align: left; }
+        .ctrlist button[aria-current='true'] { border-color: var(--accent); box-shadow: var(--ring); }
+        .lane { display: grid; gap: 10px; margin-bottom: 16px; padding: 12px 14px; }
+        .boxes { align-items: stretch; display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 8px; }
+        .sbox { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 10px; display: grid; flex: 0 0 180px; gap: 6px; padding: 8px; align-content: start; }
+        .sbox.fixed { background: var(--surface-2); }
+        .sbox input[type='text'] { font-weight: 700; width: 100%; }
+        .sbox select { font-size: .8rem; width: 100%; }
+        .sbox .tools { display: flex; gap: 2px; justify-content: space-between; }
+        .sbox.chg { background: #fffbea; box-shadow: 0 0 0 2px #e2b600; }
+        .sbox.add { align-content: center; border-style: dashed; color: var(--muted); justify-items: center; }
+        .arrow { align-self: center; color: var(--faint); font-size: 1.2rem; }
+        .pill { background: var(--lounge-soft); border: 0; border-radius: 999px; color: var(--lounge); font-size: .8rem; font-weight: 700; min-height: 0; padding: 1px 9px; }
+        .pill.clinic { background: var(--accent-soft); color: var(--accent); }
+        .count { color: var(--muted); font-size: .8rem; }
+        .count b { color: var(--text); }
+        .wide2 { display: grid; gap: 14px; grid-template-columns: 1fr 1fr; }
+        .wide2 .card { display: grid; gap: 8px; padding: 12px 14px; align-content: start; }
+
+        /* Prototype switcher: not part of the design */
+        .pv-switch { align-items: center; background: #111; border-radius: 999px; bottom: 16px; box-shadow: 0 8px 30px rgb(0 0 0 / 40%); color: #fff; display: flex; font: 13px/1.3 system-ui, sans-serif; gap: 10px; left: 50%; transform: translateX(-50%); padding: 6px 8px; position: fixed; z-index: 100; white-space: nowrap; }
+        .pv-switch button { background: #2a2a2a; border: 0; border-radius: 999px; color: #fff; font: inherit; min-height: 0; padding: 5px 10px; }
+        .pv-switch button:hover { background: #444; }
+        .pv-switch .label { font-weight: 700; min-width: 270px; text-align: center; }
+        .pv-switch .state { color: #aaa; font-size: 12px; }
+        .pv-switch .sep { background: #444; height: 18px; width: 1px; }
+    </style>
+</head>
+<body>
+<div id="app"></div>
+<div id="switch" class="pv-switch"></div>
+<script>
+'use strict';
+
+const clone = o => structuredClone(o);
+const ME = 'กมล ศรีสุข';
+const OTHER = 'ธนา วงศ์ไทย (IT)';
+const now = () => `วันนี้ ${new Date().toTimeString().slice(0, 5)}`;
+
+// ---------- Fake layout: the rooms file's shape, with shown names for centers, stations and pathways ----------
+const STAGE_NAMES = { waiting: 'รอคิว', registration: 'ลงทะเบียน', intake: 'ให้ข้อมูลก่อนพบแพทย์', examination: 'พบแพทย์',
+    aftercare: 'หลังพบแพทย์', billing: 'ชำระเงิน', pharmacy: 'รับยา', done: 'เสร็จสิ้น' };
+const ALL_STAGES = Object.keys(STAGE_NAMES);
+const st = (ids, vids = {}) => ids.map(id => ({ id, name: STAGE_NAMES[id], ...(vids[id] ? { defaultVideo: vids[id] } : {}) }));
+const FULL = [ 'waiting', 'registration', 'intake', 'examination', 'aftercare', 'billing', 'pharmacy', 'done' ];
+
+function seedLayout() {
+    return {
+        version: 41, savedBy: ME, savedAt: 'วันนี้ 08:40',
+        // The stage catalog (verdict of #70): one name per stage id for the whole deployment; pathways list ids.
+        stages: ALL_STAGES.map(id => ({ id, name: STAGE_NAMES[id] })),
+        centers: [
+            { id: 'center-1', name: 'ศูนย์อายุรกรรม', pathway: '',
+                clinics: [
+                    { id: 'med', name: 'อายุรกรรม', hisCodes: [ 'MED' ], pathway: '' },
+                    { id: 'card', name: 'โรคหัวใจ', hisCodes: [ 'CAR', 'CA2' ], pathway: '' },
+                    { id: 'derm', name: 'ผิวหนัง', hisCodes: [ 'DER' ], pathway: '', removed: `10 ธ.ค. โดย ${OTHER}` }
+                ],
+                stations: [
+                    { id: 'front', name: 'จุดลงทะเบียน', lounge: 'lounge-front', stages: [ 'registration', 'intake' ] },
+                    { id: 'exam', name: 'ห้องตรวจ', lounge: 'lounge-exam', stages: [ 'examination' ] },
+                    { id: 'after', name: 'หลังตรวจ', lounge: 'lounge-after', stages: [ 'aftercare', 'billing', 'pharmacy' ] }
+                ],
+                pathways: [ { id: 'default', name: 'เส้นทางปกติ', stages: st(FULL, { waiting: 'intro' }) } ] },
+            { id: 'center-2', name: 'ศูนย์สูติ-นรีเวช', pathway: '',
+                clinics: [
+                    { id: 'gyn', name: 'นรีเวช', hisCodes: [ 'GYN' ], pathway: 'short' },
+                    { id: 'anc', name: 'ฝากครรภ์', hisCodes: [ 'ANC', 'OB' ], pathway: '' }
+                ],
+                stations: [
+                    { id: 'intake', name: 'ซักประวัติ', lounge: 'lounge-intake', stages: [ 'registration', 'intake' ] },
+                    { id: 'examination', name: 'ห้องตรวจ', lounge: 'lounge-examination', stages: [ 'examination' ] },
+                    { id: 'aftercare', name: 'หลังตรวจ', lounge: 'lounge-aftercare', stages: [ 'aftercare', 'billing', 'pharmacy' ] }
+                ],
+                pathways: [
+                    { id: 'default', name: 'เส้นทางปกติ', stages: st(FULL, { waiting: 'intro' }) },
+                    { id: 'short', name: 'ตรวจอย่างเดียว', stages: st([ 'waiting', 'examination', 'done' ], { waiting: 'second' }) }
+                ] },
+            { id: 'center-3', name: 'ศูนย์กุมารเวช', pathway: '',
+                clinics: [ { id: 'ped', name: 'กุมารเวช', hisCodes: [ 'PED' ], pathway: '' },
+                    { id: 'ped-allergy', name: 'ภูมิแพ้เด็ก', hisCodes: [ 'PAL' ], pathway: '' } ],
+                stations: [
+                    { id: 'front', name: 'จุดลงทะเบียน', lounge: 'lounge-ped-front', stages: [ 'registration', 'intake' ] },
+                    { id: 'exam', name: 'ห้องตรวจ', lounge: 'lounge-ped-exam', stages: [ 'examination' ] }
+                ],
+                pathways: [ { id: 'default', name: 'เส้นทางปกติ', stages: st([ 'waiting', 'registration', 'intake', 'examination', 'done' ], { waiting: 'intro' }) } ] }
+        ],
+        questionnaires: [
+            { id: 'lifestyle', title: 'พฤติกรรมสุขภาพ', questions: [ { text: 'สูบบุหรี่ไหม', choices: [ 'สูบ', 'ไม่สูบ' ] }, { text: 'ดื่มสุราไหม', choices: [ 'ดื่ม', 'ไม่ดื่ม' ] } ] },
+            { id: 'pain', title: 'อาการปวด', questions: [ { text: 'วันนี้ปวดไหม', choices: [ 'ปวด', 'ไม่ปวด' ] } ] },
+            { id: 'covid', title: 'คัดกรองโควิด', questions: [ { text: 'มีไข้ไหม', choices: [ 'มี', 'ไม่มี' ] } ], removed: `3 ธ.ค. โดย ${ME}` }
+        ],
+        videos: [
+            { id: 'intro', title: 'แนะนำการรับบริการ', file: 'videos/intro.webm' },
+            { id: 'second', title: 'การเตรียมตัวก่อนตรวจ', file: 'videos/second.webm' },
+            { id: 'handwash', title: 'ล้างมือ 7 ขั้นตอน', file: 'videos/handwash.webm' }
+        ]
+    };
+}
+
+// What uses the parts right now (in the service these come from the store and the rooms, not the layout).
+const ROLES = [
+    { name: 'All centers and stages', centers: [ 'center-1', 'center-2', 'center-3' ], stages: ALL_STAGES },
+    { name: 'ผู้ประสานงานอายุรกรรม', centers: [ 'center-1' ], stages: ALL_STAGES },
+    { name: 'การเงิน ทุกศูนย์', centers: [ 'center-1', 'center-2', 'center-3' ], stages: [ 'billing', 'pharmacy', 'done' ] },
+    { name: 'ผู้ประสานงานกุมารเวช', centers: [ 'center-3' ], stages: ALL_STAGES }
+];
+const ENCOUNTERS = [
+    { center: 'center-1', clinic: 'med', pathway: 'default', stage: 'examination', n: 3 },
+    { center: 'center-1', clinic: 'card', pathway: 'default', stage: 'waiting', n: 2 },
+    { center: 'center-1', clinic: 'med', pathway: 'default', stage: 'billing', n: 1 },
+    { center: 'center-2', clinic: 'gyn', pathway: 'short', stage: 'examination', n: 1 },
+    { center: 'center-2', clinic: 'anc', pathway: 'default', stage: 'aftercare', n: 2 }
+];
+const STAFF = [
+    { center: 'center-1', station: 'exam', who: [ 'นพ.สมชาย', 'พว.อรทัย' ] },
+    { center: 'center-2', station: 'examination', who: [ 'พญ.ศิริพร' ] }
+];
+const PLAYING = [ { video: 'second', where: 'ห้องผู้ป่วยหนึ่งห้องที่ศูนย์สูติ-นรีเวช' } ];
+const UNANSWERED = [ { questionnaire: 'pain', n: 1 } ];
+
+const KIND = { stage: 'ขั้น', center: 'ศูนย์', clinic: 'คลินิก', station: 'สถานี', pathway: 'เส้นทาง', questionnaire: 'แบบสอบถาม', video: 'วิดีโอรอ' };
+const LIST = { clinic: 'clinics', station: 'stations', pathway: 'pathways' };
+const FIELD = { name: 'ชื่อ', title: 'ชื่อ', hisCodes: 'รหัส HIS', pathway: 'เส้นทาง', stages: 'ขั้น', questions: 'คำถาม', file: 'ไฟล์', removed: 'ลบ', lounge: 'ห้องพัก' };
+
+function seedAudit() {
+    return [
+        { at: 'วันนี้ 08:40', who: ME, v: 41, what: 'คลินิก โรคหัวใจ (ศูนย์อายุรกรรม): รหัส HIS', before: 'CAR', after: 'CAR, CA2' },
+        { at: '10 ธ.ค. 14:02', who: OTHER, v: 37, what: 'ลบคลินิก ผิวหนัง (ศูนย์อายุรกรรม)', before: '', after: '' },
+        { at: '3 ธ.ค. 11:20', who: ME, v: 30, what: 'ลบแบบสอบถาม คัดกรองโควิด', before: '', after: '' },
+        { at: '1 ธ.ค. 09:00', who: 'คำสั่ง seed', v: 1, what: 'สร้างผังจากไฟล์ rooms', before: '', after: '' }
+    ];
+}
+
+const S = {
+    server: seedLayout(),     // the layout in the database
+    page: null,               // the layout as this page loaded it
+    loaded: 41,
+    audit: seedAudit(),
+    variant: 'A',
+    tab: 'layout',
+    flash: null,
+    confirm: null,
+    problems: null,           // the last refusal, for the variants that show it in place
+    A: { sel: null, form: null, isNew: false, dirty: false, q: '', removed: false, open: { 'center-1': true } },
+    B: { at: 'center-1', draft: null, review: false, conflict: null, past: {} },
+    C: { at: 'center-1', edit: null, addStage: null }
+};
+S.page = clone(S.server);
+
+// ---------- Small helpers ----------
+function h(tag, attrs, ...kids) {
+    const n = document.createElement(tag);
+    let value;
+
+    for (const [ k, v ] of Object.entries(attrs ?? {})) {
+        if (v === null || v === undefined || v === false) continue;
+        if (k === 'class') n.className = v;
+        else if (k.startsWith('on')) n[k] = v;
+        else if (k === 'value') value = v;
+        else if (k === 'checked' || k === 'disabled') n[k] = v;
+        else n.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of kids.flat(Infinity)) {
+        if (c === null || c === undefined || c === false) continue;
+        n.append(c.nodeType ? c : String(c));
+    }
+    if (value !== undefined) n.value = value;
+
+    return n;
+}
+const active = list => (list ?? []).filter(p => !p.removed);
+const center = (L, id) => L.centers.find(c => c.id === id);
+const nameOf = p => p ? (p.name ?? p.title ?? p.id) || p.id || '(ยังไม่มีชื่อ)' : '?';
+const stageName = (L, id) => {
+    const named = L.stages?.find(s => s.id === id);
+
+    if (named) return named.name;
+    for (const c of L.centers) for (const p of c.pathways) for (const s of p.stages) if (s.id === id) return s.name;
+
+    return STAGE_NAMES[id] ?? id;
+};
+function getList(L, ref) {
+    if (ref.kind === 'center') return L.centers;
+    if (ref.kind === 'questionnaire') return L.questionnaires;
+    if (ref.kind === 'video') return L.videos;
+
+    return center(L, ref.center)?.[LIST[ref.kind]] ?? [];
+}
+const getPart = (L, ref) => getList(L, ref).find(p => p.id === ref.id);
+const pwName = (c, id) => nameOf(c.pathways.find(p => p.id === (id || 'default')));
+const effectivePw = (c, k) => k.pathway || c.pathway || 'default';
+const knownStageIds = L => [ ...new Set([ ...ALL_STAGES, ...L.centers.flatMap(c => c.pathways.flatMap(p => p.stages.map(s => s.id))) ]) ];
+const servable = c => [ ...new Set(active(c.pathways).flatMap(p => p.stages.map(s => s.id))) ].filter(id => id !== 'waiting' && id !== 'done');
+const encounters = f => ENCOUNTERS.filter(f).reduce((a, e) => a + e.n, 0);
+const rolesNaming = (axis, id) => ROLES.filter(r => r[axis].includes(id)).map(r => r.name);
+
+function flash(kind, text) {
+    S.flash = { kind, text, t: Date.now() };
+    const t = S.flash.t;
+
+    setTimeout(() => { if (S.flash?.t === t) { S.flash = null; render(); } }, kind === 'refused' ? 9000 : 2500);
+}
+function ask(title, text, yes, onYes) {
+    S.confirm = { title, text, yes, onYes };
+    render();
+}
+
+// ---------- The rules the service checks a whole new layout against (#68) ----------
+function validate(L) {
+    const out = [];
+    const idOk = id => /^[a-z0-9][a-z0-9-]{0,31}$/.test(id);
+    const uniq = (list, what) => {
+        const seen = new Set();
+
+        for (const p of list) {
+            if (!idOk(p.id)) out.push(`${what} "${p.id || '(ว่าง)'}": id ใช้ได้แค่ a-z 0-9 และ - ไม่เกิน 32 ตัว`);
+            else if (seen.has(p.id)) {
+                out.push(`${what}: id "${p.id}" ซ้ำ${list.some(q => q.id === p.id && q.removed) ? ' กับส่วนที่ลบไปแล้ว (id ของส่วนที่ลบแล้วไม่นำกลับมาใช้อีก)' : ''}`);
+            }
+            seen.add(p.id);
+        }
+    };
+    const named = (p, what) => { if (!(p.name ?? p.title ?? '').trim()) out.push(`${what} "${p.id}": ต้องมีชื่อ`); };
+    const vids = new Set(active(L.videos).map(v => v.id));
+
+    const catalog = new Set(active(L.stages).map(s => s.id));
+
+    uniq(L.stages ?? [], 'ขั้น');
+    for (const s of active(L.stages)) named(s, 'ขั้น');
+    uniq(L.centers, 'ศูนย์');
+    for (const c of active(L.centers)) {
+        named(c, 'ศูนย์');
+        uniq(c.clinics, `คลินิกใน${c.name}`);
+        uniq(c.stations, `สถานีใน${c.name}`);
+        uniq(c.pathways, `เส้นทางใน${c.name}`);
+        const pws = active(c.pathways);
+        const pwIds = new Set(pws.map(p => p.id));
+
+        if (c.pathway && !pwIds.has(c.pathway)) out.push(`${c.name}: เส้นทาง "${c.pathway}" ไม่มีอยู่`);
+        for (const p of pws) {
+            named(p, 'เส้นทาง');
+            const ids = p.stages.map(s => s.id);
+
+            if (ids[0] !== 'waiting' || ids.at(-1) !== 'done') out.push(`เส้นทาง ${nameOf(p)} (${c.name}): ต้องเริ่มที่ waiting และจบที่ done`);
+            if (new Set(ids).size !== ids.length) out.push(`เส้นทาง ${nameOf(p)} (${c.name}): มีขั้นซ้ำ`);
+            for (const s of p.stages) {
+                if (L.stages && !catalog.has(s.id)) out.push(`เส้นทาง ${nameOf(p)} (${c.name}): ขั้น "${s.id}" ไม่มีในรายการขั้น (ใช้อยู่ ลบจากรายการไม่ได้)`);
+                if (!idOk(s.id)) out.push(`เส้นทาง ${nameOf(p)}: id ขั้น "${s.id}" ใช้ได้แค่ a-z 0-9 และ -`);
+                if (!s.name.trim()) out.push(`เส้นทาง ${nameOf(p)}: ขั้น ${s.id} ต้องมีชื่อ`);
+                if (s.defaultVideo && !vids.has(s.defaultVideo)) out.push(`เส้นทาง ${nameOf(p)} ขั้น ${s.name}: วิดีโอ "${s.defaultVideo}" ไม่มีอยู่`);
+            }
+        }
+        const can = new Set(servable(c));
+
+        for (const x of active(c.stations)) {
+            named(x, 'สถานี');
+            if (!x.stages.length) out.push(`สถานี ${nameOf(x)} (${c.name}): ต้องรับอย่างน้อยหนึ่งขั้น`);
+            if (x.stages.includes('examination') && x.stages.length > 1) out.push(`สถานี ${nameOf(x)} (${c.name}): ขั้นพบแพทย์ (examination) ต้องอยู่สถานีของตัวเอง ไม่รวมกับขั้นอื่น`);
+            for (const sid of x.stages) if (!can.has(sid)) out.push(`สถานี ${nameOf(x)} (${c.name}): ขั้น "${stageName(L, sid)}" ไม่มีในเส้นทางใดของศูนย์นี้แล้ว`);
+        }
+        for (const k of active(c.clinics)) {
+            named(k, 'คลินิก');
+            if (k.pathway && !pwIds.has(k.pathway)) out.push(`คลินิก ${nameOf(k)}: เส้นทาง "${k.pathway}" ไม่มีอยู่`);
+            if ((k.hisCodes ?? []).length > 50) out.push(`คลินิก ${nameOf(k)}: รหัส HIS ได้ไม่เกิน 50 รหัส`);
+            for (const code of k.hisCodes ?? []) if (!/^[A-Za-z0-9]{1,3}$/.test(code)) out.push(`คลินิก ${nameOf(k)}: รหัส HIS "${code}" ต้องเป็นตัวอักษรหรือตัวเลข 1 ถึง 3 ตัว`);
+        }
+    }
+    uniq(L.questionnaires, 'แบบสอบถาม');
+    for (const q of active(L.questionnaires)) {
+        named(q, 'แบบสอบถาม');
+        if (!q.questions.length) out.push(`แบบสอบถาม ${nameOf(q)}: ต้องมีอย่างน้อยหนึ่งคำถาม`);
+        q.questions.forEach((x, i) => {
+            if (!x.text.trim()) out.push(`แบบสอบถาม ${nameOf(q)} ข้อ ${i + 1}: ต้องมีคำถาม`);
+            if (x.choices.length !== 2 || x.choices.some(ch => !ch.trim())) out.push(`แบบสอบถาม ${nameOf(q)} ข้อ ${i + 1}: ต้องมีสองตัวเลือกพอดี`);
+        });
+    }
+    uniq(L.videos, 'วิดีโอรอ');
+    for (const v of active(L.videos)) {
+        named(v, 'วิดีโอรอ');
+        if (!/^videos\/[\w.-]+\.(webm|mp4)$/.test(v.file)) out.push(`วิดีโอรอ ${nameOf(v)}: ไฟล์ต้องเป็น videos/<ชื่อ>.webm หรือ .mp4`);
+    }
+
+    return [ ...new Set(out) ];
+}
+
+// What a new layout takes away that is still in use (#68): compared part by part with the layout it replaces.
+function inUse(O, N) {
+    const out = [];
+    const gone = (o, n) => o && !o.removed && (!n || n.removed);
+
+    for (const oc of O.centers) {
+        const nc = center(N, oc.id);
+
+        if (gone(oc, nc)) {
+            const why = [];
+            const n = encounters(e => e.center === oc.id);
+            const rs = rolesNaming('centers', oc.id);
+            const sf = STAFF.filter(s => s.center === oc.id).flatMap(s => s.who);
+
+            if (n) why.push(`encounter ที่ยังเปิดอยู่ ${n} ราย`);
+            if (rs.length) why.push(`บทบาทที่ระบุศูนย์นี้: ${rs.join(', ')} (แก้บทบาทในแท็บบทบาทก่อน)`);
+            if (sf.length) why.push(`เจ้าหน้าที่อยู่ที่สถานีของศูนย์นี้: ${sf.join(', ')}`);
+            if (why.length) out.push({ what: `ศูนย์ ${oc.name}`, why });
+            continue;
+        }
+        if (oc.removed || !nc) continue;
+        for (const ok of oc.clinics) {
+            const n = encounters(e => e.center === oc.id && e.clinic === ok.id);
+
+            if (gone(ok, nc.clinics.find(x => x.id === ok.id)) && n) out.push({ what: `คลินิก ${ok.name} (${oc.name})`, why: [ `encounter ที่ยังเปิดอยู่ ${n} ราย` ] });
+        }
+        for (const os of oc.stations) {
+            const sf = STAFF.filter(s => s.center === oc.id && s.station === os.id).flatMap(s => s.who);
+
+            if (gone(os, nc.stations.find(x => x.id === os.id)) && sf.length) {
+                out.push({ what: `สถานี ${os.name} (${oc.name})`, why: [ `เจ้าหน้าที่อยู่ที่สถานี ในห้องพัก หรือในห้องผู้ป่วยแทนสถานีนี้: ${sf.join(', ')}` ] });
+            }
+        }
+        for (const op of oc.pathways) {
+            const np = nc.pathways.find(x => x.id === op.id);
+
+            if (gone(op, np)) {
+                const why = [];
+                const n = encounters(e => e.center === oc.id && e.pathway === op.id);
+                const ks = active(nc.clinics).filter(k => k.pathway === op.id).map(nameOf);
+
+                if (op.id === 'default') why.push('เส้นทาง default ลบไม่ได้: เป็นเส้นทางสำรองของคลินิกและศูนย์ที่ไม่ได้ระบุเส้นทาง');
+                if (n) why.push(`encounter ที่ยังเปิดอยู่บนเส้นทางนี้ ${n} ราย`);
+                if (ks.length) why.push(`คลินิกที่ใช้เส้นทางนี้: ${ks.join(', ')}`);
+                if (nc.pathway === op.id) why.push('ศูนย์ใช้เส้นทางนี้เป็นเส้นทางของศูนย์');
+                if (why.length) out.push({ what: `เส้นทาง ${nameOf(op)} (${oc.name})`, why });
+                continue;
+            }
+            if (op.removed || !np) continue;
+            for (const os of op.stages) {
+                const n = encounters(e => e.center === oc.id && e.pathway === op.id && e.stage === os.id);
+
+                if (!np.stages.some(s => s.id === os.id) && n) {
+                    out.push({ what: `ขั้น ${os.name} ในเส้นทาง ${nameOf(op)} (${oc.name})`, why: [ `encounter ที่อยู่ในขั้นนี้ ${n} ราย` ] });
+                }
+            }
+        }
+    }
+    const stageIds = L => new Set(L.stages ? active(L.stages).map(s => s.id) : active(L.centers).flatMap(c => active(c.pathways).flatMap(p => p.stages.map(s => s.id))));
+    const after = stageIds(N);
+
+    for (const os of O.stages ?? []) {
+        if (!gone(os, (N.stages ?? []).find(x => x.id === os.id))) continue;
+        const using = active(N.centers).flatMap(c => active(c.pathways).filter(p => p.stages.some(s => s.id === os.id)).map(p => `${c.name}/${nameOf(p)}`));
+
+        if (using.length) out.push({ what: `ขั้น ${os.name} (${os.id})`, why: [ `ยังอยู่ในเส้นทาง: ${using.join(', ')} (เอาออกจากเส้นทางก่อน)` ] });
+    }
+
+    for (const id of stageIds(O)) {
+        const rs = rolesNaming('stages', id);
+
+        if (!after.has(id) && rs.length) {
+            out.push({ what: `ขั้น ${stageName(O, id)} (${id})`, why: [ `${O.stages ? 'จะหายจากรายการขั้น' : 'ไม่เหลือในเส้นทางใดแล้ว'} แต่บทบาทยังระบุขั้นนี้: ${rs.join(', ')} (แก้บทบาทก่อน)` ] });
+        }
+    }
+    for (const ov of O.videos) {
+        if (!gone(ov, N.videos.find(x => x.id === ov.id))) continue;
+        const why = [];
+        const using = active(N.centers).flatMap(c => active(c.pathways).flatMap(p => p.stages.filter(s => s.defaultVideo === ov.id)
+            .map(s => `${c.name} / ${nameOf(p)} / ${s.name}`)));
+
+        if (using.length) why.push(`เป็นวิดีโอตั้งต้นของขั้น: ${using.join('; ')}`);
+        PLAYING.filter(x => x.video === ov.id).forEach(x => why.push(`กำลังเล่นอยู่ใน${x.where}`));
+        if (why.length) out.push({ what: `วิดีโอรอ ${ov.title}`, why });
+    }
+    for (const oq of O.questionnaires) {
+        const n = UNANSWERED.filter(x => x.questionnaire === oq.id).reduce((a, x) => a + x.n, 0);
+
+        if (gone(oq, N.questionnaires.find(x => x.id === oq.id)) && n) out.push({ what: `แบบสอบถาม ${oq.title}`, why: [ `ส่งให้ผู้ป่วยแล้วยังไม่ได้ตอบ ${n} ราย` ] });
+    }
+
+    return out;
+}
+
+// ---------- Parts and differences, for the audit log, B's review and B's rebase ----------
+// A pathway as a part: its stages by id and video only, since a stage's name lives in the catalog.
+const pwView = p => ({ ...p, stages: p.stages.map(({ name, ...rest }) => rest) });
+// Every pathway's stage takes its name from the catalog.
+function syncStageNames(L) {
+    for (const c of L.centers) for (const p of c.pathways) for (const s of p.stages) s.name = stageName(L, s.id);
+}
+function partsOf(L) {
+    const m = new Map();
+
+    for (const s of L.stages ?? []) m.set(`stage:${s.id}`, { kind: 'stage', label: `${s.name} (${s.id})`, v: s });
+
+    for (const c of L.centers) {
+        const { clinics, stations, pathways, ...own } = c;
+
+        m.set(`center:${c.id}`, { kind: 'center', label: c.name, v: own });
+        for (const kind of [ 'clinic', 'station', 'pathway' ]) {
+            for (const p of c[LIST[kind]]) m.set(`${kind}:${c.id}/${p.id}`, { kind, label: `${nameOf(p)} (${c.name})`, v: kind === 'pathway' ? pwView(p) : p });
+        }
+    }
+    for (const q of L.questionnaires) m.set(`questionnaire:${q.id}`, { kind: 'questionnaire', label: q.title, v: q });
+    for (const v of L.videos) m.set(`video:${v.id}`, { kind: 'video', label: v.title, v });
+
+    return m;
+}
+const fmt = (key, v) => v === undefined || v === '' ? '—'
+    : key === 'stages' ? v.map(s => stageName(S.page, s.id ?? s)).join(' → ')
+    : key === 'questions' ? v.map(q => q.text).join(' / ')
+    : Array.isArray(v) ? v.join(', ') : String(v);
+function diffList(A, B) {
+    const a = partsOf(A), out = [];
+
+    for (const [ k, x ] of partsOf(B)) {
+        const y = a.get(k);
+
+        if (!y) { out.push({ k, op: 'add', kind: x.kind, label: x.label }); continue; }
+        if (JSON.stringify(y.v) === JSON.stringify(x.v)) continue;
+        if (x.v.removed && !y.v.removed) { out.push({ k, op: 'remove', kind: x.kind, label: y.label }); continue; }
+        const keys = [ ...new Set([ ...Object.keys(y.v), ...Object.keys(x.v) ]) ]
+            .filter(f => JSON.stringify(y.v[f]) !== JSON.stringify(x.v[f]));
+
+        out.push({ k, op: 'change', kind: x.kind, label: y.label, fields: keys,
+            before: keys.length === 1 ? fmt(keys[0], y.v[keys[0]]) : '', after: keys.length === 1 ? fmt(keys[0], x.v[keys[0]]) : '' });
+    }
+
+    return out;
+}
+const diffText = d => d.op === 'add' ? `เพิ่ม${KIND[d.kind]} ${d.label}`
+    : d.op === 'remove' ? `ลบ${KIND[d.kind]} ${d.label}`
+    : `${KIND[d.kind]} ${d.label}: ${d.fields.map(f => FIELD[f] ?? f).join(', ')}`;
+function setPart(L, key, v) {
+    const [ kind, path ] = [ key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1) ];
+    const [ a, b ] = path.split('/');
+    const put = (list, id) => {
+        const i = list.findIndex(p => p.id === id);
+
+        if (i < 0) list.push(clone(v)); else list[i] = clone(v);
+    };
+
+    if (kind === 'center') {
+        const c = center(L, a);
+
+        if (c) { delete c.removed; Object.assign(c, clone(v)); } else L.centers.push({ ...clone(v), clinics: [], stations: [], pathways: [] });
+    } else if (kind === 'stage') put(L.stages, a);
+    else if (kind === 'questionnaire') put(L.questionnaires, a);
+    else if (kind === 'video') put(L.videos, a);
+    else if (center(L, a)) put(center(L, a)[LIST[kind]], b);
+}
+
+// ---------- Saving: one version for the whole layout, checked whole (#68) ----------
+function reload() {
+    S.page = clone(S.server);
+    S.loaded = S.server.version;
+}
+function conflict() {
+    const v = S.server;
+
+    flash('refused', `บันทึกไม่ได้: ${v.savedBy} บันทึกผังฉบับ ${v.version} เมื่อ ${v.savedAt.replace('วันนี้ ', '')} หลังจากที่หน้านี้เปิดผังฉบับ ${S.loaded}\nหน้านี้โหลดผังล่าสุดแล้ว ตรวจดูแล้วทำซ้ำ`);
+    reload();
+}
+// Applies a change to the latest layout and saves it, or refuses. `opts.onConflict` replaces the plain reload.
+function commit(apply, opts = {}) {
+    S.problems = null;
+    if (S.loaded !== S.server.version) {
+        if (opts.onConflict) opts.onConflict(); else conflict();
+
+        return false;
+    }
+    const next = clone(S.server);
+
+    apply(next);
+    syncStageNames(next);
+    const used = inUse(S.server, next);
+
+    if (used.length) {
+        S.problems = { kind: 'inuse', items: used };
+        flash('refused', `ทำไม่ได้: ยังมีสิ่งที่ใช้อยู่\n${used.map(u => `${u.what}: ${u.why.join('; ')}`).join('\n')}`);
+
+        return false;
+    }
+    const rules = validate(next);
+
+    if (rules.length) {
+        S.problems = { kind: 'rule', items: rules.map(r => ({ what: r, why: [] })) };
+        flash('refused', `บันทึกไม่ได้: ผังผิดกฎ\n${rules.join('\n')}`);
+
+        return false;
+    }
+    const diffs = diffList(S.server, next);
+
+    if (!diffs.length) return true;
+    next.version = S.server.version + 1;
+    next.savedBy = ME;
+    next.savedAt = now();
+    S.server = next;
+    diffs.forEach(d => S.audit.unshift({ at: now(), who: ME, v: next.version, what: diffText(d), before: d.before ?? '', after: d.after ?? '' }));
+    reload();
+    flash('ok', opts.ok ?? `บันทึกแล้ว: ${diffs.map(diffText).join(' · ')} (ผังฉบับ ${next.version})`);
+
+    return true;
+}
+const removedMark = () => `${now()} โดย ${ME}`;
+function insertPart(L, ref, part) {
+    const p = clone(part);
+
+    if (ref.kind === 'station') p.lounge = `lounge-${p.id}`;
+    if (ref.kind === 'center') Object.assign(p, { clinics: [], stations: [], pathways: [ { id: 'default', name: 'เส้นทางปกติ', stages: st(FULL) } ] });
+    getList(L, ref).push(p);
+}
+function replacePart(L, ref, part) {
+    const old = getPart(L, ref);
+
+    if (!old) return;
+    if (ref.kind === 'center') { old.name = part.name; old.pathway = part.pathway; return; }
+    const { id, lounge, removed, ...rest } = clone(part);
+
+    Object.keys(old).forEach(k => { if (![ 'id', 'lounge', 'removed' ].includes(k)) delete old[k]; });
+    Object.assign(old, rest);
+}
+function blank(kind) {
+    return clone({
+        center: { id: '', name: '', pathway: '' },
+        clinic: { id: '', name: '', hisCodes: [], pathway: '' },
+        station: { id: '', name: '', stages: [] },
+        pathway: { id: '', name: '', stages: st([ 'waiting', 'done' ]) },
+        questionnaire: { id: '', title: '', questions: [ { text: '', choices: [ 'ใช่', 'ไม่ใช่' ] } ] },
+        video: { id: '', title: '', file: 'videos/' }
+    }[kind]);
+}
+
+// ---------- One part's fields, shared by A's form, B's pathway and questionnaire cards and C's dialogs ----------
+// ctx: { L, c, isNew, disabled, ev: 'input' | 'change', on(structural) }
+function field(lbl, ctl, hint) {
+    return h('div', { class: 'field' }, h('span', { class: 'lbl' }, lbl), ctl, hint ? h('span', { class: 'small muted' }, hint) : null);
+}
+function txt(obj, key, ctx, attrs = {}) {
+    return h('input', { type: 'text', value: obj[key] ?? '', disabled: ctx.disabled, ...attrs,
+        [`on${ctx.ev}`]: ev => { obj[key] = ev.target.value; ctx.on(false); } });
+}
+function idField(d, ctx, kind) {
+    return ctx.isNew
+        ? field('id', txt(d, 'id', ctx, { placeholder: 'a-z 0-9 -', size: 18 }), 'ตั้งได้ครั้งเดียว เปลี่ยนไม่ได้ภายหลัง')
+        : field('id', h('span', { class: 'locked', title: 'id ตายตัว' }, '🔒 ', d.id),
+            `id ตายตัวเมื่อสร้างแล้ว ถ้าต้องการ id ใหม่ ให้สร้าง${KIND[kind]}ใหม่แล้วลบ${KIND[kind]}เดิม`);
+}
+function pwSelect(d, ctx, c, inherit) {
+    return h('select', { disabled: ctx.disabled, value: d.pathway ?? '', onchange: ev => { d.pathway = ev.target.value; ctx.on(true); } },
+        h('option', { value: '' }, inherit),
+        active(c.pathways).filter(p => !(inherit.startsWith('default') && p.id === 'default'))
+            .map(p => h('option', { value: p.id }, `${nameOf(p)} (${p.id})`)));
+}
+function videoSelect(s, ctx) {
+    return h('select', { disabled: ctx.disabled, value: s.defaultVideo ?? '', title: 'วิดีโอรอที่เล่นตั้งต้นในขั้นนี้',
+        onchange: ev => { if (ev.target.value) s.defaultVideo = ev.target.value; else delete s.defaultVideo; ctx.on(true); } },
+    h('option', { value: '' }, 'ไม่มีวิดีโอ'), active(ctx.L.videos).map(v => h('option', { value: v.id }, `▶ ${v.title}`)));
+}
+function stageEditor(d, ctx) {
+    const n = d.stages.length;
+    const rows = d.stages.map((s, i) => {
+        const fixed = s.id === 'waiting' || s.id === 'done';
+        const mv = to => { const [ x ] = d.stages.splice(i, 1); d.stages.splice(to, 0, x); ctx.on(true); };
+
+        return h('div', { class: `stagerow${fixed ? ' fixed' : ''}` },
+            fixed ? h('span', { class: 'small muted', title: 'waiting และ done อยู่หัวและท้ายเสมอ เปลี่ยนได้แค่ชื่อ' }, '🔒 ตายตัว')
+                : h('span', { class: 'row', style: 'gap:2px' },
+                    h('button', { class: 'ghost tiny', disabled: ctx.disabled || i <= 1, title: 'เลื่อนขึ้น', onclick: () => mv(i - 1) }, '▲'),
+                    h('button', { class: 'ghost tiny', disabled: ctx.disabled || i >= n - 2, title: 'เลื่อนลง', onclick: () => mv(i + 1) }, '▼')),
+            txt(s, 'name', ctx),
+            h('code', { class: 'muted' }, s.id),
+            videoSelect(s, ctx),
+            fixed ? h('span') : h('button', { class: 'ghost tiny danger', disabled: ctx.disabled, title: 'เอาขั้นนี้ออกจากเส้นทาง',
+                onclick: () => { d.stages.splice(i, 1); ctx.on(true); } }, '✕'));
+    });
+
+    return h('div', { class: 'stagelist' }, rows, ctx.disabled ? null : addStageControl(d, ctx));
+}
+function addStageControl(d, ctx) {
+    const have = new Set(d.stages.map(s => s.id));
+    const pick = h('select', {}, h('option', { value: '' }, '+ เพิ่มขั้น…'),
+        knownStageIds(ctx.L).filter(id => !have.has(id)).map(id => h('option', { value: id }, `${stageName(ctx.L, id)} (${id})`)),
+        h('option', { value: '*' }, 'ขั้นใหม่ (id ใหม่)…'));
+    const newId = h('input', { type: 'text', placeholder: 'id ขั้นใหม่', size: 12, style: 'display:none' });
+    const newName = h('input', { type: 'text', placeholder: 'ชื่อขั้น', size: 16, style: 'display:none' });
+
+    pick.onchange = () => {
+        const fresh = pick.value === '*';
+
+        newId.style.display = newName.style.display = fresh ? '' : 'none';
+    };
+
+    return h('div', { class: 'row', style: 'margin-top:4px' }, pick, newId, newName,
+        h('button', { class: 'tiny', onclick: () => {
+            if (!pick.value) return;
+            const s = pick.value === '*' ? { id: newId.value.trim(), name: newName.value.trim() } : { id: pick.value, name: stageName(ctx.L, pick.value) };
+
+            d.stages.splice(d.stages.length - 1, 0, s);
+            ctx.on(true);
+        } }, 'เพิ่มก่อน done'),
+        h('span', { class: 'small muted' }, 'ขั้นที่มี id เดียวกันในศูนย์อื่นคือขั้นเดียวกันสำหรับบทบาทและตัวเลข'));
+}
+function questionEditor(d, ctx) {
+    return h('div', { class: 'stagelist' },
+        d.questions.map((q, i) => h('div', { class: 'qrow' },
+            txt(q, 'text', ctx, { placeholder: `คำถามข้อ ${i + 1}` }),
+            txt(q.choices, 0, ctx, { placeholder: 'ตัวเลือก 1' }),
+            txt(q.choices, 1, ctx, { placeholder: 'ตัวเลือก 2' }),
+            h('button', { class: 'ghost tiny danger', disabled: ctx.disabled, title: 'เอาคำถามนี้ออก', onclick: () => { d.questions.splice(i, 1); ctx.on(true); } }, '✕'))),
+        ctx.disabled ? null : h('div', { class: 'row' },
+            h('button', { class: 'tiny', onclick: () => { d.questions.push({ text: '', choices: [ 'ใช่', 'ไม่ใช่' ] }); ctx.on(true); } }, '+ เพิ่มคำถาม'),
+            h('span', { class: 'small muted' }, 'ทุกข้อมีสองตัวเลือกพอดี')));
+}
+function fields(kind, d, ctx) {
+    const c = ctx.c;
+
+    switch (kind) {
+    case 'center':
+        return [ idField(d, ctx, kind), field('ชื่อ', txt(d, 'name', ctx)),
+            ctx.isNew ? h('p', { class: 'small muted', style: 'margin:0' }, 'ศูนย์ใหม่เริ่มด้วยเส้นทาง default แบบปกติ ไม่มีคลินิกและสถานี')
+                : field('เส้นทางของศูนย์', pwSelect(d, ctx, c, 'default (เส้นทางปกติ)'), 'คลินิกที่ไม่ได้ระบุเส้นทางใช้เส้นทางนี้') ];
+    case 'clinic':
+        return [ idField(d, ctx, kind), field('ชื่อ', txt(d, 'name', ctx)),
+            field('รหัส HIS (CODE_AP)', h('input', { type: 'text', disabled: ctx.disabled, value: (d.hisCodes ?? []).join(', '), placeholder: 'เช่น MED, MD2',
+                [`on${ctx.ev}`]: ev => { d.hisCodes = ev.target.value.split(/[\s,]+/).filter(Boolean); ctx.on(false); } }),
+            'นัดจาก HIS ที่มีรหัสเหล่านี้เริ่ม encounter ที่คลินิกนี้ (ADR 0019) ตัวอักษรหรือตัวเลข 1 ถึง 3 ตัว คั่นด้วยจุลภาค'),
+            field('เส้นทาง', pwSelect(d, ctx, c, `ตามศูนย์ (${pwName(c, c.pathway)})`), 'เปลี่ยนแล้วใช้กับ encounter ใหม่ encounter ที่เปิดอยู่คงเส้นทางเดิม') ];
+    case 'station': {
+        const can = servable(c);
+
+        return [ idField(d, ctx, kind), field('ชื่อ', txt(d, 'name', ctx)),
+            field('ห้องพัก (lounge)', h('span', { class: 'locked' }, '🔒 ', d.lounge || `lounge-${d.id || '…'}`),
+                ctx.isNew ? 'ตั้งจาก id อัตโนมัติ' : 'ตายตัวพร้อมสถานี เจ้าหน้าที่รอในห้องนี้และเก็บลิงก์ไว้'),
+            field('ขั้นที่สถานีนี้รับ', h('div', { class: 'ticks' }, can.map(id => h('label', {},
+                h('input', { type: 'checkbox', disabled: ctx.disabled, checked: d.stages.includes(id), onchange: ev => {
+                    d.stages = ev.target.checked ? can.filter(x => x === id || d.stages.includes(x)) : d.stages.filter(x => x !== id);
+                    ctx.on(true);
+                } }), stageName(ctx.L, id)))),
+            'พบแพทย์ (examination) ต้องอยู่สถานีของตัวเอง เปลี่ยนแล้วใช้ตั้งแต่ "ผู้ป่วยถัดไป" ครั้งหน้า') ];
+    }
+    case 'pathway':
+        return [ idField(d, ctx, kind), field('ชื่อ', txt(d, 'name', ctx)),
+            field('ขั้นตามลำดับ · ชื่อ · id · วิดีโอรอตั้งต้น', stageEditor(d, ctx),
+                'ลำดับใหม่ใช้ตั้งแต่การเปลี่ยนขั้นครั้งถัดไป เอาขั้นที่มีผู้ป่วยอยู่ออกไม่ได้') ];
+    case 'questionnaire':
+        return [ idField(d, ctx, kind), field('ชื่อ', txt(d, 'title', ctx)), field('คำถาม', questionEditor(d, ctx)) ];
+    case 'video':
+        return [ idField(d, ctx, kind), field('ชื่อ', txt(d, 'title', ctx)),
+            field('ไฟล์', txt(d, 'file', ctx, { placeholder: 'videos/<ชื่อ>.webm' }),
+                'ไฟล์วางบนเว็บเซิร์ฟเวอร์โดย deployment หน้านี้ไม่อัปโหลดไฟล์ แก้แค่รายการ') ];
+    }
+}
+function problemsBox() {
+    const p = S.problems;
+
+    return p ? h('div', { class: 'problems', role: 'alert' },
+        h('b', {}, p.kind === 'inuse' ? 'ทำไม่ได้ ยังมีสิ่งที่ใช้อยู่:' : 'บันทึกไม่ได้ ผังผิดกฎ:'),
+        h('ul', {}, p.items.map(i => h('li', {}, i.what, i.why.length ? h('ul', {}, i.why.map(w => h('li', {}, w))) : null)))) : null;
+}
+// What would refuse removing a part now: the same check as a removal, run ahead.
+function usageOf(ref) {
+    const after = clone(S.page);
+    const p = getPart(after, ref);
+
+    if (!p) return [];
+    p.removed = 'x';
+
+    return inUse(S.page, after).flatMap(u => u.why);
+}
+
+// ---------- Frame: the admin page (ticket #63, variant A) ----------
+function frame(body) {
+    const top = h('header', { class: 'ad-top' },
+        h('span', { class: 'title' }, 'จัดการระบบผู้ประสานงาน'),
+        h('span', { class: 'muted small' }, '/admin'),
+        h('span', { class: 'me row' }, h('span', { class: 'chip admin' }, 'ผู้ดูแลระบบ'), ME, h('button', { class: 'ghost small' }, 'ออกจากระบบ')));
+    const tabs = h('nav', { class: 'tabs', role: 'tablist' },
+        [ [ 'accounts', 'บัญชี' ], [ 'roles', 'บทบาท' ], [ 'layout', 'ผังบริการ' ], [ 'audit', 'ประวัติการเปลี่ยนแปลง' ] ].map(([ k, t ]) =>
+            h('button', { role: 'tab', 'aria-selected': String(S.tab === k), onclick: () => { S.tab = k; render(); } }, t)));
+    let inner;
+
+    if (S.tab === 'layout') {
+        inner = [ h('div', { class: 'verline' },
+            h('span', {}, `ผังฉบับ ${S.page.version}`), h('span', {}, '·'),
+            h('span', {}, `บันทึกล่าสุดโดย ${S.page.savedBy} ${S.page.savedAt}`),
+            h('span', { class: 'grow' }),
+            h('span', {}, 'การเปลี่ยนมีผลทันทีกับหน้าจอผู้ประสานงานและเจ้าหน้าที่')), body ];
+    } else if (S.tab === 'audit') {
+        inner = h('table', { class: 'hist' }, h('tr', {}, [ 'เมื่อ', 'ใคร', 'ฉบับ', 'อะไร', 'ก่อน', 'หลัง' ].map(t => h('th', {}, t))),
+            S.audit.map(a => h('tr', {}, h('td', {}, a.at), h('td', {}, a.who), h('td', {}, a.v), h('td', {}, a.what), h('td', {}, a.before), h('td', {}, a.after))));
+    } else {
+        inner = h('div', { class: 'placeholder' }, 'แท็บนี้อยู่ใน prototype ของหน้า admin (branch prototype/admin-page)');
+    }
+
+    return [ top, h('main', { class: 'ad' }, tabs, inner) ];
+}
+
+// ---------- Variant A: tree and form, one save per part ----------
+function selectA(ref, isNew) {
+    const ui = S.A;
+    const go = () => {
+        S.problems = null;
+        ui.sel = ref;
+        ui.isNew = isNew;
+        ui.dirty = false;
+        ui.form = isNew ? blank(ref.kind) : clone(getPart(S.page, ref));
+        render();
+    };
+
+    if (ui.dirty) ask('ทิ้งสิ่งที่แก้?', `${KIND[ui.sel.kind]} ${nameOf(ui.form)} ยังไม่ได้บันทึก`, 'ทิ้ง', go); else go();
+}
+function viewA() {
+    return h('div', { class: 'lA' }, treeA(), formA());
+}
+function treeA() {
+    const ui = S.A;
+    const q = ui.q.trim().toLowerCase();
+    const hit = p => !q || `${p.id} ${nameOf(p)}`.toLowerCase().includes(q);
+    const shown = list => list.filter(p => (ui.removed || !p.removed) && hit(p));
+    const cur = ref => ui.sel && ui.sel.kind === ref.kind && ui.sel.id === ref.id && ui.sel.center === ref.center && !ui.isNew;
+    const item = (ref, p, top) => h('button', { class: `item${top ? ' top' : ''}${p.removed ? ' removed' : ''}`, 'aria-current': String(cur(ref)),
+        title: p.removed ? `ลบแล้ว ${p.removed}` : p.id, onclick: () => selectA(ref, false) }, nameOf(p), ' ', h('span', { class: 'muted small' }, p.id));
+    const grp = (label, kind, c) => h('div', { class: 'grp' }, label,
+        h('button', { class: 'link small', onclick: () => selectA({ kind, center: c?.id, id: '' }, true) }, '+ เพิ่ม'));
+    const kids = [];
+
+    kids.push(h('input', { type: 'search', placeholder: 'ค้นหาชื่อหรือ id', value: ui.q, style: 'margin-bottom:6px',
+        oninput: ev => { ui.q = ev.target.value; render(); document.querySelector('.tree input').focus(); } }));
+    for (const c of S.page.centers) {
+        if (c.removed && !ui.removed) continue;
+        const inner = [ 'clinic', 'station', 'pathway' ].map(kind => [ shown(c[LIST[kind]]), kind ]);
+        const any = hit(c) || inner.some(([ l ]) => l.length);
+
+        if (!any) continue;
+        const open = ui.open[c.id] || !!q;
+
+        kids.push(h('div', { class: 'row', style: 'gap:0' },
+            h('button', { class: 'ghost tiny', onclick: () => { ui.open[c.id] = !ui.open[c.id]; render(); } }, open ? '▾' : '▸'),
+            h('button', { class: `ctr${c.removed ? ' removed' : ''}`, 'aria-current': String(cur({ kind: 'center', id: c.id })),
+                onclick: () => selectA({ kind: 'center', id: c.id }, false) }, c.name)));
+        if (!open) continue;
+        for (const [ list, kind ] of inner) {
+            kids.push(grp(`${KIND[kind]} (${active(c[LIST[kind]]).length})`, kind, c));
+            list.forEach(p => kids.push(item({ kind, center: c.id, id: p.id }, p)));
+        }
+    }
+    kids.push(h('div', { class: 'sec' }), h('div', { class: 'grp', style: 'margin-left:0' }, 'ศูนย์',
+        h('button', { class: 'link small', onclick: () => selectA({ kind: 'center', id: '' }, true) }, '+ เพิ่มศูนย์')));
+    for (const kind of [ 'questionnaire', 'video' ]) {
+        kids.push(h('div', { class: 'sec' }), h('div', { class: 'grp', style: 'margin-left:0' }, `${KIND[kind]} (ทั้งระบบ)`,
+            h('button', { class: 'link small', onclick: () => selectA({ kind, id: '' }, true) }, '+ เพิ่ม')));
+        shown(kind === 'video' ? S.page.videos : S.page.questionnaires).forEach(p => kids.push(item({ kind, id: p.id }, p, true)));
+    }
+    kids.push(h('label', { class: 'row small muted', style: 'margin-top:10px;gap:6px' },
+        h('input', { type: 'checkbox', checked: ui.removed, onchange: ev => { ui.removed = ev.target.checked; render(); } }), 'แสดงส่วนที่ลบแล้ว'));
+
+    return h('div', { class: 'card tree' }, kids);
+}
+function formA() {
+    const ui = S.A;
+
+    if (!ui.sel) {
+        return h('div', { class: 'placeholder' }, h('h2', {}, 'ผังบริการ'), h('p', {}, 'เลือกส่วนจากรายการทางซ้าย หรือกด "+ เพิ่ม"'),
+            h('p', { class: 'small' }, `${S.page.centers.filter(c => !c.removed).length} ศูนย์ · ${active(S.page.questionnaires).length} แบบสอบถาม · ${active(S.page.videos).length} วิดีโอรอ`));
+    }
+    const ref = ui.sel;
+    const d = ui.form;
+    const c = ref.center ? center(S.page, ref.center) : ref.kind === 'center' && !ui.isNew ? center(S.page, ref.id) : null;
+    const removed = !!d?.removed;
+
+    if (!d) return h('div', { class: 'placeholder' }, 'ส่วนนี้ไม่มีในผังล่าสุดแล้ว');
+    const ctx = { L: S.page, c, isNew: ui.isNew, disabled: removed, ev: 'input',
+        on: structural => { ui.dirty = true; if (structural) render(); else document.getElementById('saveA')?.removeAttribute('disabled'); } };
+    const use = ui.isNew || removed ? [] : usageOf(ref);
+    const where = c && ref.kind !== 'center' ? ` · ${c.name}` : '';
+    const save = () => {
+        const ok = commit(next => {
+            if (ui.isNew) insertPart(next, ref, d); else replacePart(next, ref, d);
+        }, { onConflict: () => {
+            conflict();
+            S.problems = { kind: 'conflict' };
+        } });
+
+        if (ok) {
+            ui.sel = { ...ref, id: d.id };
+            ui.isNew = false;
+            ui.dirty = false;
+            ui.form = clone(getPart(S.page, ui.sel));
+        }
+        render();
+    };
+    const remove = () => ask(`ลบ${KIND[ref.kind]} ${nameOf(d)}?`,
+        `${KIND[ref.kind]}นี้จะหายจากผังทันที ยังมีชื่อในประวัติ encounter ที่ปิดแล้ว และแบบประเมิน id "${d.id}" จะไม่ถูกใช้อีก`, 'ลบ', () => {
+            if (commit(next => { getPart(next, ref).removed = removedMark(); })) {
+                ui.dirty = false;
+                ui.form = clone(getPart(S.page, ref));
+            }
+        });
+    const cantRemove = ref.kind === 'pathway' && d.id === 'default' ? 'เส้นทาง default ลบไม่ได้: เป็นเส้นทางสำรองของคลินิกและศูนย์ที่ไม่ได้ระบุเส้นทาง' : '';
+
+    return h('div', { class: 'card formA' },
+        h('div', { class: 'row' }, h('h2', {}, ui.isNew ? `${KIND[ref.kind]}ใหม่` : `${KIND[ref.kind]} ${nameOf(d)}`),
+            h('span', { class: 'muted small' }, where), removed ? h('span', { class: 'chip gone' }, 'ลบแล้ว') : null,
+            ui.dirty ? h('span', { class: 'chip warn' }, 'ยังไม่บันทึก') : null),
+        removed ? h('div', { class: 'gonenote' }, `ลบแล้ว ${d.removed} · ยังมีชื่อนี้ในประวัติ encounter ที่ปิดแล้ว และแบบประเมิน · id "${d.id}" ไม่ถูกใช้อีก · นำกลับมาไม่ได้ ถ้าต้องการให้สร้างใหม่ด้วย id อื่น`) : null,
+        S.problems?.kind === 'conflict' ? h('div', { class: 'problems' }, h('b', {}, 'ผังเปลี่ยนไปก่อนที่คุณจะบันทึก'),
+            'สิ่งที่คุณพิมพ์ยังอยู่ในฟอร์มนี้ (ยังไม่ได้บันทึก) ผังทางซ้ายเป็นฉบับล่าสุดแล้ว ตรวจดูแล้วกดบันทึกอีกครั้ง',
+            h('div', { class: 'open-q' }, 'บันทึกซ้ำจะทับค่าของอีกคนในส่วนเดียวกันโดยไม่เตือน ควรแสดงค่าล่าสุดข้างช่องที่ต่างกันไหม')) : problemsBox(),
+        fields(ref.kind, d, ctx),
+        use.length ? h('div', { class: 'usage' }, h('b', {}, 'ใช้อยู่ตอนนี้ (ลบไม่ได้จนกว่าจะไม่มีใครใช้):'), h('ul', {}, use.map(u => h('li', {}, u))))
+            : !ui.isNew && !removed ? h('div', { class: 'usage small muted' }, 'ไม่มีอะไรใช้อยู่ตอนนี้ ลบได้') : null,
+        removed ? null : h('div', { class: 'row foot' },
+            h('button', { id: 'saveA', class: 'primary', disabled: !ui.dirty, onclick: save }, ui.isNew ? 'สร้าง' : 'บันทึก'),
+            h('button', { class: 'ghost', disabled: !ui.dirty && !ui.isNew, onclick: () => {
+                if (ui.isNew) ui.sel = null; else ui.form = clone(getPart(S.page, ref));
+                ui.dirty = false; ui.isNew = false; S.problems = null; render();
+            } }, 'ยกเลิก'),
+            h('span', { class: 'grow' }),
+            ui.isNew ? null : h('button', { class: 'danger', disabled: !!cantRemove, title: cantRemove || (use.length ? 'ยังมีสิ่งที่ใช้อยู่ ลองกดเพื่อดูการปฏิเสธ' : ''),
+                onclick: remove }, `ลบ${KIND[ref.kind]}`)));
+}
+
+// ---------- Variant B: one center as tables, every edit in a draft, one save ----------
+function draftB() {
+    if (!S.B.draft) S.B.draft = clone(S.page);
+
+    return S.B.draft;
+}
+function viewB() {
+    const ui = S.B;
+    const D = draftB();
+    const diffs = diffList(S.page, D);
+    const dirtyAt = new Set(diffs.map(d => d.k.startsWith('questionnaire') ? 'q' : d.k.startsWith('video') ? 'v' : d.k.split(':')[1].split('/')[0]));
+    const nav = h('div', { class: 'subnav' },
+        D.centers.filter(c => !c.removed || ui.past.centers).map(c => h('button', { 'aria-pressed': String(ui.at === c.id),
+            class: c.removed ? 'removed' : '', onclick: () => { ui.at = c.id; render(); } },
+        c.name || '(ศูนย์ใหม่)', c.removed ? ' (ลบแล้ว)' : '', dirtyAt.has(c.id) ? h('span', { class: 'dot', title: 'มีการแก้ในร่าง' }) : null)),
+        h('button', { class: 'ghost', onclick: () => { D.centers.push({ id: '', name: '', pathway: '', clinics: [], stations: [], pathways: [ { id: 'default', name: 'เส้นทางปกติ', stages: st(FULL) } ] }); ui.at = ''; render(); } }, '+ ศูนย์'),
+        h('span', { class: 'grow' }),
+        h('button', { 'aria-pressed': String(ui.at === 'q'), onclick: () => { ui.at = 'q'; render(); } }, 'แบบสอบถาม', dirtyAt.has('q') ? h('span', { class: 'dot' }) : null),
+        h('button', { 'aria-pressed': String(ui.at === 'v'), onclick: () => { ui.at = 'v'; render(); } }, 'วิดีโอรอ', dirtyAt.has('v') ? h('span', { class: 'dot' }) : null));
+    let body;
+
+    if (ui.at === 'q') body = questionnairesB(D);
+    else if (ui.at === 'v') body = videosB(D);
+    else body = centerB(D, D.centers.find(c => c.id === ui.at) ?? D.centers[0]);
+
+    return h('div', {}, nav, body, draftBar(diffs), ui.review ? reviewB(diffs) : null, ui.conflict ? conflictB() : null);
+}
+const isNewIn = (key) => !partsOf(S.page).has(key);
+const changedField = (key, f, v) => {
+    const old = partsOf(S.page).get(key);
+
+    return old && JSON.stringify(old.v[f]) !== JSON.stringify(v);
+};
+function rowCls(key, p) {
+    return p.removed === 'pending' ? 'goner' : isNewIn(key) ? 'new' : '';
+}
+function removeOrUndo(list, p, key) {
+    if (isNewIn(key)) return h('button', { class: 'ghost tiny danger', title: 'เอาแถวใหม่ออก', onclick: () => { list.splice(list.indexOf(p), 1); render(); } }, '✕');
+    if (p.removed === 'pending') return h('button', { class: 'tiny', onclick: () => { delete p.removed; render(); } }, 'เอาคืน');
+
+    return h('button', { class: 'ghost tiny danger', title: 'ลบ (ในร่าง)', onclick: () => { p.removed = 'pending'; render(); } }, 'ลบ');
+}
+function pastRows(list, cols, what) {
+    const past = list.filter(p => p.removed && p.removed !== 'pending');
+    const ui = S.B;
+
+    if (!past.length) return null;
+    const open = ui.past[what];
+
+    return [ h('tr', { class: 'past' }, h('td', { colspan: cols }, h('button', { class: 'link small', onclick: () => { ui.past[what] = !open; render(); } },
+        `${open ? '▾' : '▸'} ลบไปแล้ว ${past.length} รายการ`))),
+    open ? past.map(p => h('tr', { class: 'past' }, h('td', {}, h('s', {}, p.id)), h('td', { colspan: cols - 1 }, h('s', {}, nameOf(p)), ` · ลบ ${p.removed} · id นี้ไม่ถูกใช้อีก`))) : null ];
+}
+function cellTxt(key, p, f, attrs = {}) {
+    return h('td', { class: changedField(key, f, p[f]) ? 'chg' : '' }, h('input', { type: 'text', value: p[f] ?? '', disabled: p.removed === 'pending', ...attrs,
+        oninput: ev => { p[f] = ev.target.value; }, onchange: () => render() }));
+}
+function idCell(key, p) {
+    return h('td', {}, isNewIn(key) ? h('input', { type: 'text', value: p.id, placeholder: 'id', size: 10, oninput: ev => { p.id = ev.target.value; }, onchange: () => render() })
+        : h('code', { title: 'id ตายตัว' }, p.id));
+}
+function centerB(D, c) {
+    const ck = `center:${c.id}`;
+    const ctxFor = p => ({ L: D, c, isNew: isNewIn(`pathway:${c.id}/${p.id}`), disabled: p.removed === 'pending', ev: 'change', on: () => render() });
+
+    return h('div', {}, centerHeadB(c), clinicsB(c), stationsB(D, c), pathwaysB(D, c, ctxFor));
+}
+function centerHeadB(c) {
+    const ck = `center:${c.id}`;
+
+    return h('div', { class: 'sectB' }, h('div', { class: 'row' },
+            isNewIn(ck) ? h('input', { type: 'text', placeholder: 'id ศูนย์', value: c.id, size: 12, oninput: ev => { c.id = ev.target.value; S.B.at = c.id; }, onchange: () => render() }) : h('code', {}, c.id),
+            h('input', { type: 'text', value: c.name, placeholder: 'ชื่อศูนย์', class: changedField(ck, 'name', c.name) ? 'chg' : '', style: 'font-size:1.1rem;font-weight:700',
+                oninput: ev => { c.name = ev.target.value; }, onchange: () => render() }),
+            h('span', { class: 'muted small' }, 'เส้นทางของศูนย์'),
+            pwSelect(c, { disabled: false, on: () => render() }, c, 'default (เส้นทางปกติ)'),
+            h('span', { class: 'grow' }),
+            c.removed === 'pending' ? h('button', { onclick: () => { delete c.removed; render(); } }, 'เอาศูนย์คืน')
+                : h('button', { class: 'danger', onclick: () => { c.removed = 'pending'; render(); } }, 'ลบศูนย์ (ในร่าง)')),
+        c.removed === 'pending' ? h('div', { class: 'problems' }, 'ศูนย์นี้จะถูกลบเมื่อบันทึกร่าง') : null);
+}
+function clinicsB(c) {
+    return h('div', { class: 'sectB' }, h('div', { class: 'row' }, h('h3', {}, 'คลินิก'), h('button', { class: 'tiny', onclick: () => { c.clinics.push(blank('clinic')); render(); } }, '+ เพิ่มแถว')),
+            h('table', { class: 'tbl' },
+                h('tr', {}, [ 'id', 'ชื่อ', 'รหัส HIS', 'เส้นทาง', '' ].map(t => h('th', {}, t))),
+                c.clinics.filter(p => !p.removed || p.removed === 'pending').map(p => {
+                    const key = `clinic:${c.id}/${p.id}`;
+
+                    return h('tr', { class: rowCls(key, p) }, idCell(key, p), cellTxt(key, p, 'name'),
+                        h('td', { class: changedField(key, 'hisCodes', p.hisCodes) ? 'chg' : '' }, h('input', { type: 'text', value: p.hisCodes.join(', '), disabled: p.removed === 'pending',
+                            oninput: ev => { p.hisCodes = ev.target.value.split(/[\s,]+/).filter(Boolean); }, onchange: () => render() })),
+                        h('td', { class: changedField(key, 'pathway', p.pathway) ? 'chg' : '' }, pwSelect(p, { disabled: p.removed === 'pending', on: () => render() }, c, `ตามศูนย์ (${pwName(c, c.pathway)})`)),
+                        h('td', {}, removeOrUndo(c.clinics, p, key)));
+                }),
+                pastRows(c.clinics, 5, `clinics-${c.id}`)));
+}
+function stationsB(D, c) {
+    return h('div', { class: 'sectB' }, h('div', { class: 'row' }, h('h3', {}, 'สถานี'), h('button', { class: 'tiny', onclick: () => { c.stations.push({ ...blank('station') }); render(); } }, '+ เพิ่มแถว')),
+            h('table', { class: 'tbl' },
+                h('tr', {}, [ 'id', 'ชื่อ', 'ห้องพัก', 'ขั้นที่รับ', '' ].map(t => h('th', {}, t))),
+                c.stations.filter(p => !p.removed || p.removed === 'pending').map(p => {
+                    const key = `station:${c.id}/${p.id}`;
+                    const can = servable(c);
+
+                    return h('tr', { class: rowCls(key, p) }, idCell(key, p), cellTxt(key, p, 'name'),
+                        h('td', { class: 'small muted', title: 'ตายตัวพร้อมสถานี' }, '🔒 ', p.lounge || `lounge-${p.id || '…'}`),
+                        h('td', { class: changedField(key, 'stages', p.stages) ? 'chg' : '' }, h('div', { class: 'ticks small' }, can.map(id => h('label', {},
+                            h('input', { type: 'checkbox', disabled: p.removed === 'pending', checked: p.stages.includes(id), onchange: ev => {
+                                p.stages = ev.target.checked ? can.filter(x => x === id || p.stages.includes(x)) : p.stages.filter(x => x !== id);
+                                render();
+                            } }), stageName(D, id))))),
+                        h('td', {}, removeOrUndo(c.stations, p, key)));
+                }),
+                pastRows(c.stations, 5, `stations-${c.id}`)));
+}
+function pathwaysB(D, c, ctxFor) {
+    return h('div', { class: 'sectB' }, h('div', { class: 'row' }, h('h3', {}, 'เส้นทาง'),
+            h('button', { class: 'tiny', onclick: () => { c.pathways.push(blank('pathway')); render(); } }, '+ เพิ่มเส้นทาง')),
+            h('div', { class: 'pwcols' }, c.pathways.filter(p => !p.removed || p.removed === 'pending').map(p => {
+                const key = `pathway:${c.id}/${p.id}`;
+                const old = partsOf(S.page).get(key);
+                const cls = p.removed === 'pending' ? 'goner' : !old ? 'new' : JSON.stringify(old.v) !== JSON.stringify(pwView(p)) ? 'chg' : '';
+                const users = active(c.clinics).filter(k => effectivePw(c, k) === p.id).map(nameOf);
+
+                return h('div', { class: `card ${cls}` },
+                    h('div', { class: 'row' }, h('b', {}, nameOf(p)), h('code', { class: 'muted' }, p.id || ''), h('span', { class: 'grow' }),
+                        h('span', { class: 'small muted' }, users.length ? `ใช้โดย ${users.join(', ')}` : 'ไม่มีคลินิกใช้'),
+                        p.id === 'default' ? h('span', { class: 'small muted', title: 'เส้นทาง default ลบไม่ได้' }, '🔒') : removeOrUndo(c.pathways, p, key)),
+                    fields('pathway', p, ctxFor(p)).slice(isNewIn(key) ? 0 : 1));
+            })),
+            pastRows(c.pathways, 1, `pathways-${c.id}`) ? h('table', { class: 'tbl' }, pastRows(c.pathways, 2, `pathways-${c.id}`)) : null);
+}
+function questionnairesB(D) {
+    return h('div', { class: 'pwcols' }, D.questionnaires.filter(p => !p.removed || p.removed === 'pending').map(q => {
+        const key = `questionnaire:${q.id}`;
+        const old = partsOf(S.page).get(key);
+        const cls = q.removed === 'pending' ? 'goner' : !old ? 'new' : JSON.stringify(old.v) !== JSON.stringify(q) ? 'chg' : '';
+
+        return h('div', { class: `card ${cls}` }, h('div', { class: 'row' }, h('span', { class: 'grow' }), removeOrUndo(D.questionnaires, q, key)),
+            fields('questionnaire', q, { L: D, isNew: !old, disabled: q.removed === 'pending', ev: 'change', on: () => render() }));
+    }), h('div', { class: 'card', style: 'display:grid;place-items:center' }, h('button', { onclick: () => { D.questionnaires.push(blank('questionnaire')); render(); } }, '+ เพิ่มแบบสอบถาม')),
+    h('table', { class: 'tbl' }, pastRows(D.questionnaires, 2, 'q')));
+}
+function videosB(D) {
+    return h('div', { class: 'sectB' }, h('div', { class: 'row' }, h('h3', {}, 'วิดีโอรอ'), h('button', { class: 'tiny', onclick: () => { D.videos.push(blank('video')); render(); } }, '+ เพิ่มแถว'),
+        h('span', { class: 'small muted' }, 'ไฟล์วางบนเว็บเซิร์ฟเวอร์โดย deployment หน้านี้แก้แค่รายการ')),
+    h('table', { class: 'tbl' }, h('tr', {}, [ 'id', 'ชื่อ', 'ไฟล์', 'เป็นวิดีโอตั้งต้นของ', '' ].map(t => h('th', {}, t))),
+        D.videos.filter(p => !p.removed || p.removed === 'pending').map(v => {
+            const key = `video:${v.id}`;
+            const using = active(D.centers).flatMap(c => active(c.pathways).flatMap(p => p.stages.filter(s => s.defaultVideo === v.id).map(s => `${c.name}/${nameOf(p)}/${s.name}`)));
+
+            return h('tr', { class: rowCls(key, v) }, idCell(key, v), cellTxt(key, v, 'title'), cellTxt(key, v, 'file'),
+                h('td', { class: 'small muted' }, using.join('; ') || '—'), h('td', {}, removeOrUndo(D.videos, v, key)));
+        }), pastRows(D.videos, 5, 'v')));
+}
+function finalDraft() {
+    const D = clone(S.B.draft);
+    const mark = removedMark();
+    const fix = p => { if (p.removed === 'pending') p.removed = mark; };
+
+    D.centers.forEach(c => { fix(c); c.clinics.forEach(fix); c.stations.forEach(p => { fix(p); if (!p.lounge) p.lounge = `lounge-${p.id}`; }); c.pathways.forEach(fix); });
+    D.questionnaires.forEach(fix);
+    D.videos.forEach(fix);
+    (D.stages ?? []).forEach(fix);
+
+    return D;
+}
+function draftBar(diffs) {
+    const ui = S.B;
+
+    return h('div', { class: `draftbar${diffs.length ? ' dirty' : ''}` },
+        diffs.length ? [ h('b', {}, `ร่างของคุณ: ${diffs.length} การเปลี่ยน`), h('span', { class: 'small muted' }, `แก้จากผังฉบับ ${S.loaded} · ยังไม่มีผลจนกว่าจะบันทึก`),
+            h('span', { class: 'grow' }),
+            h('button', { class: 'ghost', onclick: () => ask('ทิ้งร่าง?', `การเปลี่ยน ${diffs.length} รายการจะหายไป`, 'ทิ้งร่าง', () => { ui.draft = null; S.problems = null; }) }, 'ทิ้งร่าง'),
+            h('button', { class: 'primary', onclick: () => { ui.review = true; S.problems = null; render(); } }, 'ดูการเปลี่ยนและบันทึก…') ]
+            : [ h('span', { class: 'muted' }, `ผังฉบับ ${S.loaded} · ไม่มีการเปลี่ยนในร่าง`), h('span', { class: 'grow' }), h('span', { class: 'small muted' }, 'แก้ช่องไหนก็ได้ แล้วบันทึกทีเดียว') ]);
+}
+function reviewB(diffs) {
+    const ui = S.B;
+
+    return h('div', { class: 'modal-back' }, h('div', { class: 'modal wide', role: 'dialog' },
+        h('h2', {}, `บันทึก ${diffs.length} การเปลี่ยนเป็นผังฉบับ ${S.loaded + 1}?`),
+        h('ul', { class: 'difflist' }, diffs.map(d => h('li', {}, diffText(d), d.before || d.after ? h('span', { class: 'muted small' }, ` (${d.before} → ${d.after})`) : null))),
+        problemsBox(),
+        h('p', { class: 'small muted', style: 'margin:0' }, 'มีผลทันทีกับทุกหน้าจอ และลงประวัติทีละรายการ'),
+        h('div', { class: 'row' },
+            h('button', { class: 'primary', onclick: () => {
+                if (commit(next => { Object.assign(next, finalDraft(), { version: next.version, savedBy: next.savedBy, savedAt: next.savedAt }); },
+                    { onConflict: () => { ui.review = false; ui.conflict = { base: S.page, theirs: diffList(S.page, S.server), mine: diffList(S.page, ui.draft) }; } })) {
+                    ui.draft = null;
+                    ui.review = false;
+                }
+                render();
+            } }, 'บันทึกทั้งหมด'),
+            h('button', { class: 'ghost', onclick: () => { ui.review = false; S.problems = null; render(); } }, 'กลับไปแก้'))));
+}
+function conflictB() {
+    const ui = S.B;
+    const k = ui.conflict;
+    const theirs = new Set(k.theirs.map(d => d.k));
+    const clash = k.mine.filter(d => theirs.has(d.k));
+
+    return h('div', { class: 'modal-back' }, h('div', { class: 'modal wide', role: 'alertdialog' },
+        h('h2', {}, `${S.server.savedBy} บันทึกผังฉบับ ${S.server.version} ระหว่างที่คุณแก้ร่าง`),
+        h('div', {}, h('b', {}, 'ที่เขาเปลี่ยน:'), h('ul', { class: 'difflist' }, k.theirs.map(d => h('li', {}, diffText(d))))),
+        h('div', {}, h('b', {}, 'ร่างของคุณ:'), h('ul', { class: 'difflist' }, k.mine.map(d => h('li', {}, diffText(d), theirs.has(d.k) ? h('span', { class: 'chip warn', style: 'margin-left:6px' }, 'เขาแก้ส่วนนี้ด้วย') : null)))),
+        clash.length ? h('p', { class: 'small', style: 'margin:0' }, `ถ้านำร่างไปใช้กับผังใหม่ ส่วนที่ทั้งสองคนแก้ (${clash.map(d => d.label).join(', ')}) จะใช้ค่าของเขา และร่างของคุณในส่วนนั้นหายไป`) : null,
+        h('div', { class: 'open-q' }, '#68 บอกแค่ว่า "หน้าโหลดใหม่" การนำร่างไปใช้กับผังใหม่ (ทีละส่วน) เกินจากนั้น ต้องการไหม หรือทิ้งร่างอย่างเดียวพอ'),
+        h('div', { class: 'row' },
+            h('button', { class: 'primary', onclick: () => {
+                const mine = partsOf(ui.draft);
+                const next = clone(S.server);
+
+                k.mine.filter(d => !theirs.has(d.k)).forEach(d => setPart(next, d.k, mine.get(d.k).v));
+                syncStageNames(next);
+                reload();
+                ui.draft = next;
+                ui.conflict = null;
+                flash('ok', `ร่างอยู่บนผังฉบับ ${S.loaded} แล้ว ตรวจดูแล้วบันทึกอีกครั้ง`);
+                render();
+            } }, 'นำร่างไปใช้กับผังใหม่'),
+            h('button', { onclick: () => { reload(); ui.draft = null; ui.conflict = null; render(); } }, 'ทิ้งร่าง โหลดผังใหม่'))));
+}
+
+// ---------- Variant C: the pathway drawn, every edit saved at once ----------
+function viewC() {
+    const ui = S.C;
+    const L = S.page;
+    const c = center(L, ui.at) && !center(L, ui.at).removed ? center(L, ui.at) : active(L.centers)[0];
+
+    return h('div', { class: 'lC' },
+        h('div', { class: 'ctrlist' },
+            active(L.centers).map(x => h('button', { 'aria-current': String(x.id === c.id), onclick: () => { ui.at = x.id; render(); } },
+                h('span', { style: 'display:grid;justify-items:start' }, x.name, h('span', { class: 'small muted' },
+                    `${active(x.clinics).length} คลินิก · ${active(x.stations).length} สถานี · ผู้ป่วย ${encounters(e => e.center === x.id)}`)))),
+            h('button', { class: 'ghost', onclick: () => editC({ kind: 'center', id: '' }, true) }, '+ ศูนย์'),
+            h('p', { class: 'small muted' }, 'ทุกการแก้บันทึกทันที เหมือนติ๊กบัญชี ส่วนที่ลบแล้วไม่แสดงที่นี่ ดูได้ในแท็บประวัติ')),
+        h('div', {},
+            h('div', { class: 'row', style: 'margin-bottom:12px' },
+                h('input', { type: 'text', value: c.name, style: 'font-size:1.2rem;font-weight:700;width:20rem', title: 'แก้แล้วกด Enter หรือคลิกที่อื่นเพื่อบันทึก',
+                    onchange: ev => { commit(n => { center(n, c.id).name = ev.target.value; }); render(); } }),
+                h('code', { class: 'muted' }, c.id),
+                h('span', { class: 'muted small' }, 'เส้นทางของศูนย์'),
+                (cp => pwSelect(cp, { disabled: false, on: () => { commit(n => { center(n, c.id).pathway = cp.pathway; }); render(); } }, c, 'default (เส้นทางปกติ)'))({ pathway: c.pathway }),
+                h('span', { class: 'grow' }),
+                h('button', { class: 'ghost', onclick: () => editC({ kind: 'pathway', center: c.id, id: '' }, true) }, '+ เส้นทาง'),
+                h('button', { class: 'danger', onclick: () => ask(`ลบศูนย์ ${c.name}?`, 'ศูนย์ คลินิก สถานี และเส้นทางของศูนย์จะหายจากผังทันที', 'ลบศูนย์',
+                    () => { commit(n => { center(n, c.id).removed = removedMark(); }); }) }, 'ลบศูนย์')),
+            active(c.pathways).map(p => laneC(c, p)),
+            h('div', { class: 'wide2' },
+                h('div', { class: 'card' }, h('div', { class: 'row' }, h('h3', {}, 'สถานี'), h('span', { class: 'grow' }),
+                    h('button', { class: 'tiny', onclick: () => editC({ kind: 'station', center: c.id, id: '' }, true) }, '+ สถานี')),
+                active(c.stations).map(x => h('div', { class: 'row' }, h('button', { class: 'pill', onclick: () => editC({ kind: 'station', center: c.id, id: x.id }) }, x.name),
+                    h('span', { class: 'small muted' }, x.stages.map(id => stageName(L, id)).join(', '), ` · ${x.lounge}`)))),
+                h('div', { class: 'card' }, h('div', { class: 'row' }, h('h3', {}, 'ทั้งระบบ')),
+                    h('div', { class: 'row' }, h('b', { class: 'small' }, 'แบบสอบถาม'), active(L.questionnaires).map(q => h('button', { class: 'pill clinic', onclick: () => editC({ kind: 'questionnaire', id: q.id }) }, q.title)),
+                        h('button', { class: 'tiny ghost', onclick: () => editC({ kind: 'questionnaire', id: '' }, true) }, '+')),
+                    h('div', { class: 'row' }, h('b', { class: 'small' }, 'วิดีโอรอ'), active(L.videos).map(v => h('button', { class: 'pill clinic', onclick: () => editC({ kind: 'video', id: v.id }) }, `▶ ${v.title}`)),
+                        h('button', { class: 'tiny ghost', onclick: () => editC({ kind: 'video', id: '' }, true) }, '+'))))),
+        ui.edit ? dialogC() : null, ui.addStage ? addStageC() : null);
+}
+function laneC(c, p) {
+    const L = S.page;
+    const users = active(c.clinics).filter(k => effectivePw(c, k) === p.id);
+    const n = p.stages.length;
+    const mut = fn => { commit(next => fn(center(next, c.id).pathways.find(x => x.id === p.id))); render(); };
+    const boxes = [];
+
+    p.stages.forEach((s, i) => {
+        const fixed = s.id === 'waiting' || s.id === 'done';
+        const here = encounters(e => e.center === c.id && e.pathway === p.id && e.stage === s.id);
+        const stations = active(c.stations).filter(x => x.stages.includes(s.id));
+
+        if (i === n - 1) boxes.push(h('button', { class: 'sbox add', onclick: () => { S.C.addStage = { c: c.id, p: p.id }; render(); } }, '+ ขั้น'));
+        boxes.push(h('div', { class: `sbox${fixed ? ' fixed' : ''}` },
+            h('input', { type: 'text', value: s.name, title: 'แก้ชื่อแล้วกด Enter', onchange: ev => mut(x => { x.stages[i].name = ev.target.value; }) }),
+            h('span', { class: 'small muted' }, h('code', {}, s.id), fixed ? ' · 🔒 ตายตัว' : ''),
+            h('span', { class: 'count' }, 'ผู้ป่วยตอนนี้ ', h('b', {}, here)),
+            fixed ? null : h('div', { class: 'row', style: 'gap:4px' }, stations.length ? stations.map(x => h('button', { class: 'pill', title: 'สถานีที่รับขั้นนี้', onclick: () => editC({ kind: 'station', center: c.id, id: x.id }) }, x.name))
+                : h('span', { class: 'chip warn', title: 'ไม่มีสถานีรับขั้นนี้ในศูนย์นี้' }, 'ไม่มีสถานีรับ')),
+            h('select', { value: s.defaultVideo ?? '', title: 'วิดีโอรอตั้งต้น', onchange: ev => mut(x => { if (ev.target.value) x.stages[i].defaultVideo = ev.target.value; else delete x.stages[i].defaultVideo; }) },
+                h('option', { value: '' }, 'ไม่มีวิดีโอ'), active(L.videos).map(v => h('option', { value: v.id }, `▶ ${v.title}`))),
+            fixed ? null : h('div', { class: 'tools' },
+                h('button', { class: 'ghost tiny', disabled: i <= 1, title: 'เลื่อนไปก่อน', onclick: () => mut(x => { const [ y ] = x.stages.splice(i, 1); x.stages.splice(i - 1, 0, y); }) }, '◀'),
+                h('button', { class: 'ghost tiny danger', title: 'เอาขั้นนี้ออกจากเส้นทาง', onclick: () => ask(`เอาขั้น ${s.name} ออกจากเส้นทาง ${nameOf(p)}?`, 'มีผลทันที', 'เอาออก', () => mut(x => { x.stages.splice(i, 1); })) }, '✕'),
+                h('button', { class: 'ghost tiny', disabled: i >= n - 2, title: 'เลื่อนไปหลัง', onclick: () => mut(x => { const [ y ] = x.stages.splice(i, 1); x.stages.splice(i + 1, 0, y); }) }, '▶'))));
+        if (i < n - 1) boxes.push(h('span', { class: 'arrow' }, '→'));
+    });
+
+    return h('div', { class: 'card lane' },
+        h('div', { class: 'row' },
+            h('input', { type: 'text', value: nameOf(p), style: 'font-weight:700', onchange: ev => mut(x => { x.name = ev.target.value; }) }),
+            h('code', { class: 'muted' }, p.id),
+            h('span', { class: 'small muted' }, 'คลินิก:'),
+            users.map(k => h('button', { class: 'pill clinic', onclick: () => editC({ kind: 'clinic', center: c.id, id: k.id }) }, k.name, ' ', h('span', { style: 'font-weight:400' }, (k.hisCodes ?? []).join(',')))),
+            h('button', { class: 'tiny ghost', onclick: () => editC({ kind: 'clinic', center: c.id, id: '' }, true, { pathway: p.id === (c.pathway || 'default') ? '' : p.id }) }, '+ คลินิก'),
+            h('span', { class: 'grow' }),
+            p.id === 'default' ? h('span', { class: 'small muted' }, '🔒 ลบไม่ได้')
+                : h('button', { class: 'ghost tiny danger', onclick: () => ask(`ลบเส้นทาง ${nameOf(p)}?`, 'มีผลทันที', 'ลบ', () => { commit(n => { center(n, c.id).pathways.find(x => x.id === p.id).removed = removedMark(); }); }) }, 'ลบเส้นทาง')),
+        h('div', { class: 'boxes' }, boxes));
+}
+function editC(ref, isNew, preset) {
+    S.problems = null;
+    S.C.edit = { ref, isNew: !!isNew, d: isNew ? Object.assign(blank(ref.kind), preset ?? {}) : clone(getPart(S.page, ref)) };
+    render();
+}
+function dialogC() {
+    const ui = S.C;
+    const e = ui.edit;
+    const c = e.ref.center ? center(S.page, e.ref.center) : null;
+    const ctx = { L: S.page, c, isNew: e.isNew, disabled: false, ev: 'change', on: structural => {
+        if (e.isNew) { if (structural) render(); return; }
+        if (!commit(next => replacePart(next, e.ref, e.d))) e.d = clone(getPart(S.page, e.ref));
+        render();
+    } };
+
+    return h('div', { class: 'modal-back', onclick: ev => { if (ev.target === ev.currentTarget) { ui.edit = null; render(); } } },
+        h('div', { class: 'modal', role: 'dialog' },
+            h('div', { class: 'row' }, h('h2', {}, e.isNew ? `${KIND[e.ref.kind]}ใหม่` : `${KIND[e.ref.kind]} ${nameOf(e.d)}`), c ? h('span', { class: 'muted small' }, c.name) : null),
+            e.isNew ? null : h('p', { class: 'small muted', style: 'margin:0' }, 'แต่ละช่องบันทึกทันทีเมื่อแก้เสร็จ (Enter หรือคลิกที่อื่น)'),
+            fields(e.ref.kind, e.d, ctx),
+            h('div', { class: 'row' },
+                e.isNew ? h('button', { class: 'primary', onclick: () => {
+                    if (commit(next => insertPart(next, e.ref, e.d))) ui.edit = null;
+                    render();
+                } }, 'สร้าง') : null,
+                h('button', { class: 'ghost', onclick: () => { ui.edit = null; render(); } }, 'ปิด'),
+                h('span', { class: 'grow' }),
+                e.isNew || e.ref.kind === 'pathway' ? null : h('button', { class: 'danger', onclick: () => {
+                    if (commit(next => { getPart(next, e.ref).removed = removedMark(); })) ui.edit = null;
+                    render();
+                } }, `ลบ${KIND[e.ref.kind]}`))));
+}
+function addStageC() {
+    const a = S.C.addStage;
+    const p = center(S.page, a.c).pathways.find(x => x.id === a.p);
+    const d = clone(p);
+    const close = () => { S.C.addStage = null; render(); };
+
+    return h('div', { class: 'modal-back' }, h('div', { class: 'modal' }, h('h2', {}, `เพิ่มขั้นในเส้นทาง ${nameOf(p)}`),
+        addStageControl(d, { L: S.page, on: () => {
+            if (commit(next => { center(next, a.c).pathways.find(x => x.id === a.p).stages = d.stages; })) S.C.addStage = null;
+            render();
+        } }),
+        h('div', { class: 'row' }, h('button', { class: 'ghost', onclick: close }, 'ปิด'))));
+}
+
+// ---------- Variant D (the verdict): B's draft and tables, with C's pathway drawn as lanes; a stage catalog ----------
+function viewD() {
+    const ui = S.B;
+    const D = draftB();
+
+    syncStageNames(D);
+    const diffs = diffList(S.page, D);
+    const dirtyAt = new Set(diffs.map(d => {
+        const [ kind, path ] = [ d.k.slice(0, d.k.indexOf(':')), d.k.slice(d.k.indexOf(':') + 1) ];
+
+        return { stage: 's', questionnaire: 'q', video: 'v' }[kind] ?? path.split('/')[0];
+    }));
+    const dot = at => dirtyAt.has(at) ? h('span', { class: 'dot', title: 'มีการแก้ในร่าง' }) : null;
+    const tab = (at, label) => h('button', { 'aria-pressed': String(ui.at === at), onclick: () => { ui.at = at; render(); } }, label, dot(at));
+    const nav = h('div', { class: 'subnav' },
+        D.centers.filter(c => !c.removed || c.removed === 'pending').map(c => h('button', { 'aria-pressed': String(ui.at === c.id),
+            onclick: () => { ui.at = c.id; render(); } }, c.name || '(ศูนย์ใหม่)', c.removed === 'pending' ? ' (จะลบ)' : '', dot(c.id))),
+        h('button', { class: 'ghost', onclick: () => {
+            D.centers.push({ id: '', name: '', pathway: '', clinics: [], stations: [], pathways: [ { id: 'default', name: 'เส้นทางปกติ', stages: st(FULL) } ] });
+            ui.at = '';
+            render();
+        } }, '+ ศูนย์'),
+        h('span', { class: 'grow' }),
+        tab('s', 'ขั้น'), tab('q', 'แบบสอบถาม'), tab('v', 'วิดีโอรอ'));
+    let body;
+
+    if (ui.at === 's') body = stagesD(D);
+    else if (ui.at === 'q') body = questionnairesB(D);
+    else if (ui.at === 'v') body = videosB(D);
+    else body = centerD(D, D.centers.find(c => c.id === ui.at) ?? D.centers[0]);
+
+    return h('div', {}, nav, body, draftBar(diffs), ui.review ? reviewB(diffs) : null, ui.conflict ? conflictB() : null);
+}
+function centerD(D, c) {
+    const shown = c.pathways.filter(p => !p.removed || p.removed === 'pending');
+
+    return h('div', {}, centerHeadB(c),
+        h('div', { class: 'sectB' }, h('div', { class: 'row' }, h('h3', {}, 'เส้นทาง'),
+            h('button', { class: 'tiny', onclick: () => { c.pathways.push(blank('pathway')); render(); } }, '+ เพิ่มเส้นทาง'),
+            h('span', { class: 'small muted' }, 'ลำดับขั้น วิดีโอรอ และคลินิกที่ใช้ แก้ในร่าง ชื่อขั้นแก้ที่แท็บขั้น (ใช้ทั้งระบบ)')),
+        shown.map(p => laneD(D, c, p)),
+        pastRows(c.pathways, 1, `pathways-${c.id}`) ? h('table', { class: 'tbl' }, pastRows(c.pathways, 2, `pathways-${c.id}`)) : null),
+        clinicsB(c), stationsB(D, c));
+}
+function laneD(D, c, p) {
+    const key = `pathway:${c.id}/${p.id}`;
+    const old = partsOf(S.page).get(key);
+    const cls = p.removed === 'pending' ? 'goner' : !old ? 'new' : JSON.stringify(old.v) !== JSON.stringify(pwView(p)) ? 'chg' : '';
+    const was = old ? old.v.stages : [];
+    const users = active(c.clinics).filter(k => effectivePw(c, k) === p.id);
+    const off = p.removed === 'pending';
+    const n = p.stages.length;
+    const mv = (i, to) => { const [ y ] = p.stages.splice(i, 1); p.stages.splice(to, 0, y); render(); };
+    const have = new Set(p.stages.map(s => s.id));
+    const boxes = [];
+
+    p.stages.forEach((s, i) => {
+        const fixed = s.id === 'waiting' || s.id === 'done';
+        const here = encounters(e => e.center === c.id && e.pathway === p.id && e.stage === s.id);
+        const stations = active(c.stations).filter(x => x.stages.includes(s.id));
+        const prev = was.find(x => x.id === s.id);
+        const moved = old && (!prev || was.indexOf(prev) !== i || prev.defaultVideo !== s.defaultVideo);
+
+        if (i === n - 1 && !off) {
+            const pick = h('select', { onchange: ev => { if (ev.target.value) { p.stages.splice(n - 1, 0, { id: ev.target.value, name: stageName(D, ev.target.value) }); render(); } } },
+                h('option', { value: '' }, '+ ขั้น…'),
+                active(D.stages).filter(x => x.id && !have.has(x.id)).map(x => h('option', { value: x.id }, `${x.name} (${x.id})`)));
+
+            boxes.push(h('div', { class: 'sbox add' }, pick,
+                h('button', { class: 'link small', onclick: () => { S.B.at = 's'; render(); } }, 'ขั้นใหม่ สร้างที่แท็บขั้น')));
+        }
+        boxes.push(h('div', { class: `sbox${fixed ? ' fixed' : ''}${moved ? ' chg' : ''}` },
+            h('b', { title: 'ชื่อขั้นแก้ที่แท็บขั้น ใช้ทั้งระบบ' }, stageName(D, s.id)),
+            h('span', { class: 'small muted' }, h('code', {}, s.id), fixed ? ' · 🔒 ตายตัว' : ''),
+            h('span', { class: 'count' }, 'ผู้ป่วยตอนนี้ ', h('b', {}, here)),
+            fixed ? null : h('div', { class: 'row', style: 'gap:4px' }, stations.length ? stations.map(x => h('span', { class: 'pill', title: 'สถานีที่รับขั้นนี้ แก้ในตารางสถานี' }, nameOf(x)))
+                : h('span', { class: 'chip warn', title: 'ไม่มีสถานีรับขั้นนี้ในศูนย์นี้' }, 'ไม่มีสถานีรับ')),
+            h('select', { value: s.defaultVideo ?? '', disabled: off, title: 'วิดีโอรอตั้งต้นของขั้นนี้ในเส้นทางนี้',
+                onchange: ev => { if (ev.target.value) s.defaultVideo = ev.target.value; else delete s.defaultVideo; render(); } },
+            h('option', { value: '' }, 'ไม่มีวิดีโอ'), active(D.videos).map(v => h('option', { value: v.id }, `▶ ${v.title}`))),
+            fixed || off ? null : h('div', { class: 'tools' },
+                h('button', { class: 'ghost tiny', disabled: i <= 1, title: 'เลื่อนไปก่อน', onclick: () => mv(i, i - 1) }, '◀'),
+                h('button', { class: 'ghost tiny danger', title: 'เอาขั้นนี้ออกจากเส้นทาง (ในร่าง)', onclick: () => { p.stages.splice(i, 1); render(); } }, '✕'),
+                h('button', { class: 'ghost tiny', disabled: i >= n - 2, title: 'เลื่อนไปหลัง', onclick: () => mv(i, i + 1) }, '▶'))));
+        if (i < n - 1) boxes.push(h('span', { class: 'arrow' }, '→'));
+    });
+    const taken = was.filter(x => !have.has(x.id));
+
+    return h('div', { class: `card lane ${cls}`, style: cls === 'chg' ? 'box-shadow:0 0 0 2px #e2b600' : cls === 'new' ? 'box-shadow:0 0 0 2px var(--ok)' : cls === 'goner' ? 'box-shadow:0 0 0 2px var(--danger);opacity:.7' : '' },
+        h('div', { class: 'row' },
+            h('input', { type: 'text', value: p.name ?? '', placeholder: 'ชื่อเส้นทาง', disabled: off, style: 'font-weight:700',
+                class: changedField(key, 'name', p.name) ? 'chg' : '', oninput: ev => { p.name = ev.target.value; }, onchange: () => render() }),
+            !old ? h('input', { type: 'text', value: p.id, placeholder: 'id เส้นทาง', size: 10, oninput: ev => { p.id = ev.target.value; }, onchange: () => render() })
+                : h('code', { class: 'muted', title: 'id ตายตัว' }, p.id),
+            h('span', { class: 'small muted' }, 'คลินิก:'),
+            users.length ? users.map(k => h('span', { class: 'pill clinic', title: 'เปลี่ยนเส้นทางของคลินิกในตารางคลินิก' }, nameOf(k))) : h('span', { class: 'small muted' }, 'ไม่มี'),
+            h('span', { class: 'grow' }),
+            p.id === 'default' ? h('span', { class: 'small muted', title: 'เป็นเส้นทางสำรองของคลินิกและศูนย์ที่ไม่ได้ระบุเส้นทาง' }, '🔒 ลบไม่ได้') : removeOrUndo(c.pathways, p, key)),
+        h('div', { class: 'boxes' }, boxes),
+        taken.length && !off ? h('div', { class: 'row small' }, h('span', { class: 'muted' }, 'เอาออกในร่าง:'),
+            taken.map(x => h('button', { class: 'tiny', title: 'ใส่คืนที่เดิม', onclick: () => {
+                p.stages.splice(Math.min(was.indexOf(x), p.stages.length - 1), 0, clone(x));
+                render();
+            } }, `${stageName(D, x.id)} ↶`))) : null);
+}
+function stagesD(D) {
+    const uses = id => active(D.centers).flatMap(c => active(c.pathways).filter(p => p.stages.some(s => s.id === id)).map(p => `${c.name}/${nameOf(p)}`));
+
+    return h('div', { class: 'sectB' },
+        h('div', { class: 'row' }, h('h3', {}, 'ขั้น (ทั้งระบบ)'),
+            h('button', { class: 'tiny', onclick: () => { D.stages.splice(D.stages.length - 1, 0, { id: '', name: '' }); render(); } }, '+ เพิ่มขั้น'),
+            h('span', { class: 'small muted' }, 'ชื่อเดียวใช้ทุกเส้นทาง ทุกศูนย์ บนหน้าจอผู้ประสานงาน ในบทบาท และตัวเลข เส้นทางเลือกขั้นจากรายการนี้')),
+        h('table', { class: 'tbl' },
+            h('tr', {}, [ 'id', 'ชื่อ', 'อยู่ในเส้นทาง', 'บทบาทที่ระบุขั้นนี้', '' ].map(t => h('th', {}, t))),
+            D.stages.filter(x => !x.removed || x.removed === 'pending').map(x => {
+                const key = `stage:${x.id}`;
+                const fixed = x.id === 'waiting' || x.id === 'done';
+                const u = uses(x.id);
+                const rs = rolesNaming('stages', x.id);
+
+                return h('tr', { class: rowCls(key, x) }, idCell(key, x), cellTxt(key, x, 'name'),
+                    h('td', { class: 'small muted' }, u.length ? u.join(', ') : 'ยังไม่มีเส้นทางใช้'),
+                    h('td', { class: 'small muted' }, rs.join(', ') || '—'),
+                    h('td', {}, fixed ? h('span', { class: 'small muted', title: 'waiting และ done อยู่ทุกเส้นทาง' }, '🔒') : removeOrUndo(D.stages, x, key)));
+            }),
+            pastRows(D.stages, 5, 's')));
+}
+
+// ---------- Switching ----------
+const VARIANTS = {
+    A: { name: 'ต้นไม้ + ฟอร์ม · บันทึกทีละส่วน', view: viewA },
+    B: { name: 'ตารางต่อศูนย์ · ร่างแล้วบันทึกทีเดียว', view: viewB },
+    C: { name: 'ภาพเส้นทาง · แก้แล้วบันทึกทันที', view: viewC },
+    D: { name: 'ร่างของ B + ภาพเส้นทางของ C (เลือกแล้ว)', view: viewD }
+};
+const KEYS = Object.keys(VARIANTS);
+
+function render() {
+    document.getElementById('app').replaceChildren(...[
+        ...frame(VARIANTS[S.variant].view()),
+        S.flash ? h('div', { class: `toast ${S.flash.kind}`, role: 'alert' }, S.flash.text) : null,
+        S.confirm ? h('div', { class: 'modal-back' }, h('div', { class: 'modal', role: 'alertdialog' },
+            h('h2', {}, S.confirm.title), h('p', { style: 'margin:0' }, S.confirm.text),
+            h('div', { class: 'row' },
+                h('button', { class: 'danger', onclick: () => { const f = S.confirm.onYes; S.confirm = null; f(); render(); } }, S.confirm.yes),
+                h('button', { class: 'ghost', onclick: () => { S.confirm = null; render(); } }, 'ยกเลิก')))) : null
+    ].filter(Boolean));
+    drawSwitch();
+}
+function setVariant(key) {
+    S.variant = key;
+    S.confirm = null;
+    S.problems = null;
+    const url = new URL(location.href);
+
+    url.searchParams.set('variant', key);
+    history.replaceState(null, '', url);
+    render();
+}
+const cycle = step => setVariant(KEYS[(KEYS.indexOf(S.variant) + step + KEYS.length) % KEYS.length]);
+function otherSaves() {
+    const k = center(S.server, 'center-1').clinics.find(x => x.id === 'card');
+    const before = k.name;
+
+    k.name = before === 'โรคหัวใจ' ? 'หัวใจและหลอดเลือด' : 'โรคหัวใจ';
+    S.server.version += 1;
+    S.server.savedBy = OTHER;
+    S.server.savedAt = now();
+    S.audit.unshift({ at: now(), who: OTHER, v: S.server.version, what: 'คลินิก (ศูนย์อายุรกรรม): ชื่อ', before, after: k.name });
+    flash('ok', `(จำลอง) ${OTHER} บันทึกผังฉบับ ${S.server.version}: เปลี่ยนชื่อคลินิก ${before} → ${k.name}\nหน้านี้ยังไม่รู้ ลองบันทึกอะไรสักอย่าง`);
+    render();
+}
+function drawSwitch() {
+    const b = (text, fn, title) => h('button', { onclick: fn, title }, text);
+
+    document.getElementById('switch').replaceChildren(
+        b('◀', () => cycle(-1), 'variant ก่อนหน้า (←)'),
+        h('span', { class: 'label' }, `${S.variant} · ${VARIANTS[S.variant].name}`),
+        b('▶', () => cycle(1), 'variant ถัดไป (→)'),
+        h('span', { class: 'sep' }),
+        b('ผู้ดูแลอีกคนบันทึกผัง', otherSaves, 'เปลี่ยนผังบนเซิร์ฟเวอร์โดยที่หน้านี้ไม่รู้ เพื่อลอง 409'),
+        b('รีเซ็ต', () => { Object.assign(S, { server: seedLayout(), audit: seedAudit(), confirm: null, flash: null, problems: null });
+            reload(); S.A.sel = null; S.A.dirty = false; S.B.draft = null; S.B.review = false; S.B.conflict = null; S.C.edit = null; render(); }),
+        h('span', { class: 'sep' }),
+        h('span', { class: 'state' }, `ผังในฐานข้อมูล ฉบับ ${S.server.version} · หน้านี้เปิดฉบับ ${S.loaded}${S.loaded !== S.server.version ? ' (เก่า)' : ''} · ประวัติ ${S.audit.length}`));
+}
+
+document.addEventListener('keydown', ev => {
+    if (ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
+    if (ev.key === 'ArrowLeft') cycle(-1);
+    if (ev.key === 'ArrowRight') cycle(1);
+    if (ev.key === 'Escape') { S.confirm = null; S.C.edit = null; S.C.addStage = null; S.B.review = false; render(); }
+});
+
+const fromUrl = new URLSearchParams(location.search).get('variant');
+
+S.variant = KEYS.includes(fromUrl) ? fromUrl : 'A';
+render();
+</script>
+</body>
+</html>
