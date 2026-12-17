@@ -14,6 +14,7 @@ import { HttpError, readJson, send } from './http.ts';
 import { allStages } from './pathways.ts';
 import type { ICoordinatorRole, IRoleScope } from './roles.ts';
 import type { ILayout } from './rooms.ts';
+import type { IEncounter } from './rules.ts';
 import { SignInError } from './screenAuth.ts';
 import { isSessionToken, verifySession } from './screenSession.ts';
 import type { CoordinatorService } from './coordinatorService.ts';
@@ -59,16 +60,49 @@ type AdminStore = Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'addCoordi
     | 'layout' | 'saveLayout'>;
 
 /** The service's part the layout routes use: what is in use, and the layout it holds. */
-export type AdminService = Pick<CoordinatorService, 'playingVideos' | 'replaceLayout' | 'rooms' | 'state'>;
+export type AdminService = Pick<CoordinatorService, 'layout' | 'playingVideos' | 'replaceLayout' | 'rooms' | 'state'>;
+
+/**
+ * What the Layout tab draws on its lanes and in its stage catalog besides the layout: how many open encounters are in
+ * each stage of each pathway of each center, and the stages the coordinator roles name.
+ *
+ * @param {ICoordinatorRole[]} roles - The roles.
+ * @param {IEncounter[]} encounters - The encounters the service holds.
+ * @param {ILayout} layout - The layout the service holds.
+ * @returns {Object}
+ */
+function usageBody(roles: readonly ICoordinatorRole[], encounters: readonly IEncounter[], layout: ILayout) {
+    const counts = new Map<string, { center: string; count: number; pathway: string; stage: string; }>();
+    const firstCenter = layout.centers[0]?.id ?? '';
+
+    for (const e of encounters.filter(x => x.stage !== 'done')) {
+        const center = e.center ?? firstCenter;
+        const key = `${center}\n${e.pathway}\n${e.stage}`;
+        const found = counts.get(key);
+
+        if (found) {
+            found.count++;
+        } else {
+            counts.set(key, { center, count: 1, pathway: e.pathway, stage: e.stage });
+        }
+    }
+
+    return {
+        encounters: [ ...counts.values() ],
+        roles: roles.map(r => ({ id: r.id, name: r.name, stages: [ ...new Set([ ...r.viewing.stages, ...r.acting.stages ]) ] }))
+    };
+}
 
 /**
  * Reads the layout the database holds the way the Layout tab wants it.
  *
  * @param {IStoredLayout} stored - What the database holds.
+ * @param {Object} [use] - What is in use now, when the service is there to say.
  * @returns {Object}
  */
-function layoutBody(stored: IStoredLayout) {
+function layoutBody(stored: IStoredLayout, use?: ReturnType<typeof usageBody>) {
     return {
+        ...use ? { use } : {},
         layout: layoutOfStored(stored),
         removed: stored.parts.filter(p => p.removed).map(p => ({
             at: p.removed?.at.toISOString(),
@@ -176,6 +210,10 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         return administrators.length === 1 && administrators[0]?.staffId === staffId;
     }
 
+    /** What is in use now, for the Layout tab's lanes and stage catalog. */
+    const usedBy = (accounts: AdminStore, running: AdminService) =>
+        usageBody(accounts.coordinatorRoles(), running.state.encounters, running.layout);
+
     /** Saves of the layout, one after the other: each reads the layout it replaces when its turn comes. */
     let saving: Promise<unknown> = Promise.resolve();
 
@@ -208,7 +246,7 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         const stored = accounts.layout();
 
         if (stored.version !== asked?.version) {
-            send(res, 409, { error: 'stale_version', ...layoutBody(stored) });
+            send(res, 409, { error: 'stale_version', ...layoutBody(stored, usedBy(accounts, running)) });
 
             return;
         }
@@ -235,13 +273,13 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         }
         // The version read above is still the database's: nothing awaits between the check and the write.
         if (accounts.layout().version !== stored.version) {
-            send(res, 409, { error: 'stale_version', ...layoutBody(accounts.layout()) });
+            send(res, 409, { error: 'stale_version', ...layoutBody(accounts.layout(), usedBy(accounts, running)) });
 
             return;
         }
         accounts.saveLayout(plan.stored, plan.audit);
         running.replaceLayout(plan.layout);
-        send(res, 200, layoutBody(accounts.layout()));
+        send(res, 200, layoutBody(accounts.layout(), usedBy(accounts, running)));
     }
 
     /**
@@ -398,7 +436,7 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         const accounts = sso.accounts;
 
         if (route === '/layout' && service && req.method === 'GET') {
-            send(res, 200, layoutBody(accounts.layout()));
+            send(res, 200, layoutBody(accounts.layout(), usedBy(accounts, service)));
 
             return;
         }

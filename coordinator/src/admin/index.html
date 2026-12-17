@@ -174,7 +174,8 @@
             <p id="layout-error" class="form-error" role="alert" hidden></p>
             <p id="layout-ok" class="form-ok" role="status" hidden></p>
             <nav id="layout-subtabs" class="subtabs" aria-label="ส่วนของผัง">
-                <button type="button" data-sub="centers" aria-current="true">ศูนย์ คลินิก สถานี</button>
+                <button type="button" data-sub="centers" aria-current="true">ศูนย์ คลินิก สถานี และเส้นทาง</button>
+                <button type="button" data-sub="stages" aria-current="false">ขั้น</button>
                 <button type="button" data-sub="questionnaires" aria-current="false">แบบสอบถาม</button>
                 <button type="button" data-sub="videos" aria-current="false">วิดีโอรอ</button>
             </nav>
@@ -182,6 +183,7 @@
                 <nav id="layout-centers" aria-label="ศูนย์"></nav>
                 <div id="layout-center"></div>
             </div>
+            <div id="layout-stages" class="layout-parts" data-sub-panel="stages"></div>
             <div id="layout-questionnaires" class="layout-parts" data-sub-panel="questionnaires"></div>
             <div id="layout-videos" class="layout-parts" data-sub-panel="videos"></div>
             <div id="layout-foot" class="draftbar" hidden>

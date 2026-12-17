@@ -59,7 +59,7 @@ const SOURCE = {
 interface ILayoutBody {
     layout: {
         centers: { clinics?: { hisCodes?: string[]; id: string; name?: string; pathway?: string; }[]; id: string; name?: string;
-            pathways: { id: string; stages: { defaultVideo?: string; id: string; }[]; }[];
+            pathways: { id: string; name?: string; stages: { defaultVideo?: string; id: string; }[]; }[];
             stations: { id: string; lounge: string; name?: string; stages: string[]; }[]; }[];
         stages: { id: string; name: string; }[];
         videos?: { file: string; id: string; title: string; }[];
@@ -413,6 +413,122 @@ describe('saving the layout through the admin API', () => {
             (layout.stages ?? []).find(s => s.id === 'lab')!.name = 'Laboratory';
         })).status, 200);
         assert.equal(service.layout.stages.find(s => s.id === 'lab')?.name, 'Laboratory');
+    });
+
+    describe('pathways as lanes and the stage catalog (#82)', () => {
+        const refusalsOf = async (response: Response) => {
+            assert.equal(response.status, 422);
+
+            return (await response.json() as { refusals: { code: string; part: { id: string; kind: string; }; reason: string; rule?: string;
+                users: { count?: number; kind: string; names?: string[]; stage?: string; }[]; }[]; }).refusals;
+        };
+
+        it('renames a catalog stage on the board of every center', async () => {
+            assert.equal((await edit(layout => {
+                layout.stages.find(s => s.id === 'examination')!.name = 'Physician';
+            })).status, 200);
+
+            // Both centers' default pathways hold `examination`, and the board draws every stage by the catalog's one name.
+            assert.equal(service.stages().find(s => s.id === 'examination')?.name, 'Physician');
+            assert.ok(service.layout.centers.every(c => c.pathways?.some(p => p.stages.some(s => s.id === 'examination'))));
+        });
+
+        it('reorders a pathway and applies it to an open encounter from its next stage change', async () => {
+            const { encounter } = await service.startEncounter('HN1', { center: 'c1' });
+
+            await service.changeStage(encounter?.id as string, 'lab', 'coord-1');
+            assert.equal((await edit(layout => {
+                const pathway = layout.centers[0]?.pathways.find(p => p.id === 'default');
+
+                pathway!.stages = [ 'waiting', 'examination', 'lab', 'done' ].map(id => ({ id }));
+            })).status, 200);
+
+            assert.deepEqual(service.pathwayStages('default'), [ 'waiting', 'examination', 'lab', 'done' ]);
+
+            const open = service.state.encounters.find(e => e.id === encounter?.id);
+
+            assert.equal(open?.stage, 'lab');
+            assert.equal(open?.pathway, 'default');
+            await service.changeStage(encounter?.id as string, 'examination', 'coord-1');
+            assert.equal(service.state.encounters.find(e => e.id === encounter?.id)?.stage, 'examination');
+        });
+
+        it('refuses to take `waiting` or `done` out of the catalog, or out of a pathway', async () => {
+            const [ refusal ] = await refusalsOf(await edit(layout => {
+                layout.stages = layout.stages.filter(s => s.id !== 'done');
+            }));
+
+            assert.ok(refusal);
+            assert.equal((await edit(layout => {
+                const pathway = layout.centers[0]?.pathways.find(p => p.id === 'default');
+
+                pathway!.stages = pathway!.stages.filter(s => s.id !== 'waiting');
+            })).status, 422);
+        });
+
+        it('refuses a stage a role names, and one a pathway holds, naming both', async () => {
+            store.addCoordinatorRole({
+                acting: { centers: [], stages: [ 'lab' ] }, id: 'r1', name: 'Lab desk', viewing: { centers: [ 'c1' ], stages: [ 'lab' ] }
+            });
+
+            const [ refusal ] = await refusalsOf(await edit(layout => {
+                layout.stages = layout.stages.filter(s => s.id !== 'lab');
+            }));
+
+            assert.equal(refusal?.code, 'in_use');
+            assert.deepEqual(refusal?.part, { id: 'lab', kind: 'stage', name: 'Lab' });
+            assert.deepEqual(refusal?.users.map(u => u.kind), [ 'roles', 'pathways' ]);
+            assert.deepEqual(refusal?.users[0]?.names, [ 'Lab desk' ]);
+            assert.deepEqual(refusal?.users[1]?.names, [ 'c1/default', 'c1/Long' ]);
+        });
+
+        it('lets a stage that nothing holds be made and then removed', async () => {
+            assert.equal((await edit(layout => {
+                layout.stages.push({ id: 'xray', name: 'X-ray' });
+            })).status, 200);
+            assert.equal((await edit(layout => {
+                layout.stages = layout.stages.filter(s => s.id !== 'xray');
+            })).status, 200);
+        });
+
+        it('adds a pathway to a center and takes it out again while no encounter follows it', async () => {
+            assert.equal((await edit(layout => {
+                layout.centers[1]?.pathways.push({ id: 'quick', name: 'Quick', stages: [ 'waiting', 'done' ].map(id => ({ id })) });
+            })).status, 200);
+            assert.deepEqual(service.pathwayStages('quick'), [ 'waiting', 'done' ]);
+
+            const { encounter } = await service.startEncounter('HN1', { center: 'c2', clinic: undefined });
+
+            assert.ok(encounter);
+            assert.equal((await edit(layout => {
+                layout.centers[1]!.pathways = layout.centers[1]!.pathways.filter(p => p.id !== 'quick');
+            })).status, 200);
+            assert.equal((await edit(layout => {
+                layout.centers[1]!.pathways = [];
+            })).status, 422);
+        });
+
+        it('reads what is in use on the lanes: the patients in each stage of each pathway, and the stages roles name', async () => {
+            const { encounter } = await service.startEncounter('HN1', { center: 'c1', clinic: 'gyn' });
+
+            await service.changeStage(encounter?.id as string, 'lab', 'coord-1');
+            await service.startEncounter('HN2', { center: 'c1' });
+            await service.startEncounter('HN3', { center: 'c2' });
+            store.addCoordinatorRole({
+                acting: { centers: [], stages: [] }, id: 'r1', name: 'Lab desk', viewing: { centers: [ 'c1' ], stages: [ 'lab' ] }
+            });
+
+            const { use } = await (await fetch(`${base}/admin/api/layout`, { headers: { authorization: `Bearer ${session('admin-1')}` } }))
+                .json() as { use: { encounters: { center: string; count: number; pathway: string; stage: string; }[]; roles: { name: string; stages: string[]; }[]; }; };
+            const sorted = [ ...use.encounters ].sort((a, b) => `${a.center}/${a.pathway}/${a.stage}` < `${b.center}/${b.pathway}/${b.stage}` ? -1 : 1);
+
+            assert.deepEqual(sorted, [
+                { center: 'c1', count: 1, pathway: 'default', stage: 'waiting' },
+                { center: 'c1', count: 1, pathway: 'long', stage: 'lab' },
+                { center: 'c2', count: 1, pathway: 'default', stage: 'waiting' }
+            ]);
+            assert.deepEqual(use.roles, [ { id: 'r1', name: 'Lab desk', stages: [ 'lab' ] } ]);
+        });
     });
 
     it('serves one save at a time: two from the same version, one wins and the other gets 409', async () => {

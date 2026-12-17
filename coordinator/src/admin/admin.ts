@@ -595,7 +595,12 @@
         centers: ILCenter[]; questionnaires?: ILQuestionnaire[]; stages: ILStage[]; videos?: ILVideo[];
     }
     interface IRemovedPart { at: string; by: string; id: string; kind: string; name?: string; scope?: string; }
-    interface ILayoutRead { layout: ILayoutDoc; removed: IRemovedPart[]; version: number; }
+    /** What is in use now: the open encounters in each stage of each pathway, and the stages roles name. */
+    interface ILUse {
+        encounters: { center: string; count: number; pathway: string; stage: string; }[];
+        roles: { id: string; name: string; stages: string[]; }[];
+    }
+    interface ILayoutRead { layout: ILayoutDoc; removed: IRemovedPart[]; use?: ILUse; version: number; }
 
     /** A part of the layout as a diff sees it. */
     interface IPartView { kind: string; label: string; value: Record<string, unknown>; }
@@ -734,9 +739,11 @@
     function effective(): ILayoutDoc {
         const doc = clone(layoutDraft);
 
+        doc.stages = doc.stages.filter(s => !marked.has(keyOf('stage', undefined, s.id)));
         doc.centers = doc.centers.filter(c => !marked.has(keyOf('center', undefined, c.id))).map(c => ({
             ...c,
             ...c.clinics ? { clinics: c.clinics.filter(k => !marked.has(keyOf('clinic', c.id, k.id))) } : {},
+            ...c.pathways ? { pathways: c.pathways.filter(p => !marked.has(keyOf('pathway', c.id, p.id))) } : {},
             stations: c.stations.filter(s => !marked.has(keyOf('station', c.id, s.id)))
         }));
         doc.questionnaires = doc.questionnaires?.filter(q => !marked.has(keyOf('questionnaire', undefined, q.id)));
@@ -785,7 +792,9 @@
             return `ลบ${kind} ${diff.label}`;
         }
 
-        return `${kind} ${diff.label}: ${diff.fields.map(f => `${FIELDS[f] ?? f} ${sayValue(f, diff.before?.[f])} → ${sayValue(f, diff.after?.[f])}`).join(' · ')}`;
+        const fieldName = (f: string) => diff.kind === 'pathway' && f === 'stages' ? 'ลำดับขั้น' : FIELDS[f] ?? f;
+
+        return `${kind} ${diff.label}: ${diff.fields.map(f => `${fieldName(f)} ${sayValue(f, diff.before?.[f])} → ${sayValue(f, diff.after?.[f])}`).join(' · ')}`;
     }
 
     /**
@@ -799,7 +808,7 @@
 
         switch (user.kind) {
         case 'encounters':
-            return `มี ${user.count ?? 0} การพบที่ยังเปิดอยู่${user.stage ? `ในขั้น ${stageName(user.stage)}` : ''}`;
+            return `มี ${user.count ?? 0} การพบที่ยังเปิดอยู่${user.stage ? ` ในขั้น ${stageName(user.stage)}` : ''}`;
         case 'roles':
             return `บทบาทที่ระบุไว้: ${names}`;
         case 'staff':
@@ -826,6 +835,9 @@
     function describeRefusal(refusal: IRefusal): string {
         const part = refusal.part ? `${KINDS[refusal.part.kind] ?? refusal.part.kind} ${refusal.part.name ?? refusal.part.id}` : '';
 
+        if (refusal.code === 'in_use' && refusal.part?.kind === 'pathway' && refusal.users?.some(u => u.stage)) {
+            return `เอาขั้น ${stageName(refusal.users.find(u => u.stage)?.stage ?? '')} ออกจาก${part} ไม่ได้ เพราะ${refusal.users.map(describeUser).join(' และ ')}`;
+        }
         if (refusal.code === 'in_use') {
             return `ลบ${part} ไม่ได้ เพราะ${(refusal.users ?? []).map(describeUser).join(' และ ')}`;
         }
@@ -1114,6 +1126,248 @@
             el('table', { class: 'lay-table' }, el('tbody', {}, ...rows)));
     }
 
+    // ---------- The Layout tab's sub-tabs: pathways as lanes in a center, and the stage catalog (#82) ----------
+
+    /** The stages every pathway starts and ends with: they stay where they are and cannot be taken out. */
+    const LOCKED_STAGES = new Set([ 'waiting', 'done' ]);
+
+    /** What a lane had before a stage was taken out of it, by lane, so that the stage can be put back in its old place. */
+    let takenOut = new Map<string, { index: number; stage: ILPathway['stages'][number]; }[]>();
+
+    /**
+     * Counts the open encounters in a stage of a pathway of a center, as the service read them with the layout.
+     *
+     * @param {string} centerId - The center.
+     * @param {string} pathwayId - The pathway.
+     * @param {string} stageId - The stage.
+     * @returns {number}
+     */
+    function patientsIn(centerId: string, pathwayId: string, stageId: string): number {
+        return (layoutRead?.use?.encounters ?? [])
+            .filter(e => e.center === centerId && e.pathway === pathwayId && e.stage === stageId)
+            .reduce((n, e) => n + e.count, 0);
+    }
+
+    /**
+     * Draws a pathway of a center as a lane of stage boxes.
+     *
+     * @param {ILCenter} center - The center.
+     * @param {ILPathway} pathway - The pathway.
+     * @returns {HTMLElement}
+     */
+    function laneOf(center: ILCenter, pathway: ILPathway): HTMLElement {
+        const key = keyOf('pathway', center.id, pathway.id);
+        const laneKey = `${center.id}/${pathway.id}`;
+        const list = pathway.stages;
+        const out = takenOut.get(laneKey) ?? [];
+        const isNew = fresh.has(pathway);
+        const followers = (center.clinics ?? []).filter(k => (k.pathway ?? center.pathway ?? 'default') === pathway.id).map(k => k.name ?? k.id);
+        const centersDefault = (center.pathway ?? 'default') === pathway.id;
+        const move = (i: number, by: number) => {
+            const j = i + by;
+
+            if (j >= 1 && j <= list.length - 2) {
+                [ list[i], list[j] ] = [ list[j] as typeof list[number], list[i] as typeof list[number] ];
+                drawLayout();
+            }
+        };
+        const idCell = isNew ? el('input', { 'aria-label': 'id', class: 'f-id', type: 'text', value: pathway.id }) : el('span', { class: 'locked', title: 'id ตายตัวเมื่อสร้างแล้ว' }, pathway.id);
+        const remove = removeButton(key, () => {
+            (center.pathways ?? []).splice((center.pathways ?? []).indexOf(pathway), 1);
+        });
+        const boxes = list.map((stage, i) => {
+            const locked = LOCKED_STAGES.has(stage.id);
+            const serving = locked ? [] : center.stations.filter(s => s.stages.includes(stage.id) && !marked.has(keyOf('station', center.id, s.id)));
+            const box = el('div', { class: `stage-box${locked ? ' locked' : ''}`, 'data-stage': stage.id },
+                el('strong', {}, stageName(stage.id)),
+                el('span', { class: 'stage-id' }, stage.id),
+                el('span', { class: 'patients' }, `ผู้ป่วยตอนนี้ ${patientsIn(center.id, pathway.id, stage.id)} ราย`));
+
+            if (!locked) {
+                box.append(serving.length
+                    ? el('span', { class: 'serving' }, `สถานี: ${serving.map(s => s.name ?? s.id).join(', ')}`)
+                    : el('span', { class: 'warn' }, 'ไม่มีสถานีให้บริการขั้นนี้ในศูนย์'));
+            }
+
+            const video = el('select', { 'aria-label': 'วิดีโอเริ่มต้น', class: 'f-video' });
+
+            video.append(el('option', { value: '' }, 'ไม่มีวิดีโอเริ่มต้น'));
+            for (const v of layoutDraft.videos ?? []) {
+                video.append(el('option', { value: v.id, ...v.id === stage.defaultVideo ? { selected: true } : {} }, v.title));
+            }
+            if (stage.defaultVideo && !(layoutDraft.videos ?? []).some(v => v.id === stage.defaultVideo)) {
+                video.append(el('option', { value: stage.defaultVideo, selected: true }, stage.defaultVideo));
+            }
+            video.addEventListener('change', () => {
+                if (video.value) {
+                    stage.defaultVideo = video.value;
+                } else {
+                    delete stage.defaultVideo;
+                }
+                drawLayout();
+            });
+            box.append(video);
+            if (!locked) {
+                const left = el('button', { 'aria-label': 'เลื่อนไปก่อน', class: 'secondary move-left', type: 'button', ...i <= 1 ? { disabled: true } : {} }, '◀');
+                const right = el('button', { 'aria-label': 'เลื่อนไปหลัง', class: 'secondary move-right', type: 'button', ...i >= list.length - 2 ? { disabled: true } : {} }, '▶');
+                const drop = el('button', { 'aria-label': 'เอาขั้นออกจากเส้นทาง', class: 'secondary take-out', type: 'button' }, '✕');
+
+                left.addEventListener('click', () => move(i, -1));
+                right.addEventListener('click', () => move(i, 1));
+                drop.addEventListener('click', () => {
+                    list.splice(i, 1);
+                    takenOut.set(laneKey, [ ...out.filter(o => o.stage.id !== stage.id), { index: i, stage } ]);
+                    drawLayout();
+                });
+                box.append(el('div', { class: 'stage-tools' }, left, right, drop));
+            }
+
+            return box;
+        });
+        const changed = changedField(key, 'stages', list) || changedField(key, 'name', pathway.name);
+        const lane = el('div', { class: `lane${changed ? ' changed' : ''}${isNew ? ' new' : ''}${marked.has(key) ? ' removing' : ''}`, 'data-pathway': pathway.id },
+            el('div', { class: 'lane-head' },
+                el('label', {}, 'id', idCell),
+                el('label', {}, 'ชื่อเส้นทาง', textInput(pathway as unknown as Record<string, unknown>, 'name', key, 'ชื่อเส้นทาง')),
+                el('span', { class: 'lane-clinics' }, `คลินิกที่ใช้เส้นทางนี้: ${followers.length ? followers.join(', ') : 'ไม่มี'}${centersDefault ? ' · เส้นทางปกติของศูนย์' : ''}`),
+                pathway.id === 'default' ? el('button', { class: 'secondary remove', disabled: true, title: 'เส้นทาง default ลบไม่ได้', type: 'button' }, 'ลบ') : remove),
+            el('div', { class: 'lane-stages' }, ...boxes));
+
+        if (isNew) {
+            const input = lane.querySelector<HTMLInputElement>('.f-id');
+
+            input?.addEventListener('input', () => {
+                pathway.id = input.value.trim();
+                drawFoot();
+            });
+        }
+        if (out.length) {
+            lane.append(el('div', { class: 'lane-out' }, 'เอาออกแล้ว:', ...out.map(o => {
+                const back = el('button', { class: 'secondary put-back', type: 'button', 'data-stage': o.stage.id }, `↩ ${stageName(o.stage.id)}`);
+
+                back.addEventListener('click', () => {
+                    list.splice(Math.max(1, Math.min(o.index, list.length - 1)), 0, o.stage);
+                    takenOut.set(laneKey, out.filter(x => x !== o));
+                    drawLayout();
+                });
+
+                return back;
+            })));
+        }
+
+        const here = new Set(list.map(s => s.id));
+        const pick = el('select', { 'aria-label': 'เพิ่มขั้นจากแค็ตตาล็อก', class: 'f-add-stage' });
+
+        pick.append(el('option', { value: '' }, '+ ขั้น'));
+        for (const s of layoutDraft.stages.filter(x => !here.has(x.id) && !marked.has(keyOf('stage', undefined, x.id)))) {
+            pick.append(el('option', { value: s.id }, s.name));
+        }
+        pick.addEventListener('change', () => {
+            if (pick.value) {
+                list.splice(list.length - 1, 0, { id: pick.value });
+                takenOut.set(laneKey, out.filter(o => o.stage.id !== pick.value));
+                drawLayout();
+            }
+        });
+        lane.append(el('div', { class: 'lane-add' }, pick));
+
+        return lane;
+    }
+
+    /**
+     * Draws the pathways of a center as lanes, and the button to add one.
+     *
+     * @param {ILCenter} center - The center.
+     * @returns {HTMLElement}
+     */
+    function pathwayLanes(center: ILCenter): HTMLElement {
+        const add = el('button', { id: 'layout-add-pathway', type: 'button' }, '+ เส้นทาง');
+
+        add.addEventListener('click', () => {
+            const id = (prompt('id ของเส้นทางใหม่ (ตั้งได้ครั้งเดียว เปลี่ยนไม่ได้ภายหลัง)') ?? '').trim();
+
+            if (!id) {
+                return;
+            }
+            if ((center.pathways ?? []).some(p => p.id === id)) {
+                say('layout-error', 'มีเส้นทางที่ใช้ id นี้อยู่แล้วในศูนย์');
+
+                return;
+            }
+
+            const name = (prompt('ชื่อเส้นทาง') ?? '').trim();
+            const pathway: ILPathway = { id, ...name ? { name } : {}, stages: [ { id: 'waiting' }, { id: 'done' } ] };
+
+            say('layout-error');
+            fresh.add(pathway);
+            (center.pathways ??= []).push(pathway);
+            drawLayout();
+        });
+
+        return el('div', { class: 'pathway-lanes', id: 'layout-pathways' },
+            el('div', { class: 'lay-section' }, el('h3', {}, 'เส้นทาง'), add),
+            ...(center.pathways ?? []).map(p => laneOf(center, p)));
+    }
+
+    /**
+     * Draws the stage catalog: each stage's id and name, and where it is used.
+     *
+     * @returns {void}
+     */
+    function drawStages(): void {
+        const panel = $('layout-stages');
+        const body = el('tbody', { id: 'layout-stage-rows' });
+
+        for (const stage of layoutDraft.stages) {
+            const key = keyOf('stage', undefined, stage.id);
+            const inPathways = layoutDraft.centers.flatMap(c => (c.pathways ?? []).filter(p => p.stages.some(s => s.id === stage.id))
+                .map(p => `${c.name ?? c.id} / ${p.name ?? p.id}`));
+            const inRoles = (layoutRead?.use?.roles ?? []).filter(r => r.stages.includes(stage.id)).map(r => r.name);
+            const locked = LOCKED_STAGES.has(stage.id);
+
+            body.append(el('tr', { class: `${fresh.has(stage) ? 'new' : ''}${marked.has(key) ? ' removing' : ''}`, 'data-id': stage.id },
+                el('td', {}, el('span', { class: 'locked', title: 'id ตายตัวเมื่อสร้างแล้ว' }, stage.id)),
+                el('td', {}, textInput(stage as unknown as Record<string, unknown>, 'name', key, 'ชื่อขั้น')),
+                el('td', { class: 'used-pathways' }, inPathways.join(', ') || '—'),
+                el('td', { class: 'used-roles' }, inRoles.join(', ') || '—'),
+                el('td', {}, locked
+                    ? el('button', { class: 'secondary remove', disabled: true, title: 'ขั้นนี้ลบไม่ได้', type: 'button' }, 'ลบ')
+                    : removeButton(key, () => {
+                        layoutDraft.stages.splice(layoutDraft.stages.indexOf(stage), 1);
+                    }))));
+        }
+
+        const add = el('button', { id: 'layout-add-stage', type: 'button' }, '+ ขั้น');
+
+        add.addEventListener('click', () => {
+            const id = (prompt('id ของขั้นใหม่ (ตั้งได้ครั้งเดียว เปลี่ยนไม่ได้ภายหลัง)') ?? '').trim();
+
+            if (!id) {
+                return;
+            }
+            if (layoutDraft.stages.some(s => s.id === id)) {
+                say('layout-error', 'มีขั้นที่ใช้ id นี้อยู่แล้ว');
+
+                return;
+            }
+
+            const name = (prompt('ชื่อขั้น') ?? '').trim() || id;
+            const stage: ILStage = { id, name };
+
+            say('layout-error');
+            fresh.add(stage);
+            layoutDraft.stages.push(stage);
+            drawLayout();
+        });
+        panel.replaceChildren(
+            el('div', { class: 'lay-section' }, el('h3', {}, 'ขั้นทั้งหมดของระบบ'), add),
+            el('p', { class: 'hint muted' }, 'เปลี่ยนชื่อขั้นที่นี่ แล้วทุกศูนย์จะเห็นชื่อใหม่ ลบได้เมื่อไม่มีเส้นทางใดมีขั้นนี้และไม่มีบทบาทใดระบุไว้ ขั้น waiting และ done ลบไม่ได้'),
+            el('table', { class: 'lay-table' },
+                el('thead', {}, el('tr', {}, ...[ 'id', 'ชื่อ', 'ใช้ในเส้นทาง', 'ใช้ในบทบาท', '' ].map(t => el('th', { scope: 'col' }, t)))), body));
+        panel.hidden = false;
+    }
+
+
     /**
      * Draws the centers on the left and the selected center.
      *
@@ -1123,6 +1377,8 @@
         drawParts();
 
         const nav = $('layout-centers');
+
+        drawStages();
         const base = baseParts();
 
         nav.replaceChildren(...layoutDraft.centers.map(c => {
@@ -1192,6 +1448,7 @@
         panel.replaceChildren(head,
             el('div', { class: 'lay-section' }, el('h3', {}, 'คลินิก'), addClinic), clinicsTable(center),
             el('div', { class: 'lay-section' }, el('h3', {}, 'สถานี'), addStation), stationsTable(center),
+            pathwayLanes(center),
             removedList(center.id));
         drawFoot();
     }
@@ -1240,6 +1497,7 @@
         layoutDraft = clone(read.layout);
         marked = new Set();
         fresh = new WeakSet();
+        takenOut = new Map();
         if (!centerOf(selectedCenter)) {
             selectedCenter = layoutDraft.centers[0]?.id;
         }
@@ -1421,6 +1679,7 @@
         layoutDraft = next;
         marked = new Set();
         fresh = new WeakSet();
+        takenOut = new Map();
         // What the draft added is new against the layout it now sits on.
         for (const part of added) {
             const center = part.kind === 'center' ? centerOf(part.id) : centerOf(part.scope);

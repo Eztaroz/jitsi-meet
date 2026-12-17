@@ -91,6 +91,24 @@ button.danger-outline[disabled] { opacity: .45; }
 .refusals { background: var(--danger-soft); border-radius: var(--radius-sm); color: var(--danger); padding: .5rem .75rem; }
 .refusals ul { margin: .25rem 0 0; padding-left: 1.2rem; }
 .two-sides { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+/* The pathway lanes and the stage catalog of the Layout tab (#82). */
+.lane { border: 1px solid var(--line); border-radius: var(--radius-sm); margin-bottom: 1rem; padding: .6rem .75rem; }
+.lane.changed { background: #fffbe6; }
+.lane.new { background: #f1faf0; }
+.lane.removing { background: #fdf0f0; }
+.lane-head { align-items: end; display: flex; flex-wrap: wrap; gap: .5rem .9rem; margin-bottom: .5rem; }
+.lane-head label { display: grid; font-size: .9rem; gap: .2rem; }
+.lane-head .locked { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lane-clinics { color: var(--muted); font-size: .88rem; }
+.lane-stages { align-items: stretch; display: flex; flex-wrap: wrap; gap: .5rem; }
+.stage-box { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); display: grid; gap: .2rem; min-width: 9.5rem; padding: .4rem .55rem; }
+.stage-box.locked { background: var(--surface-2); }
+.stage-box .stage-id { color: var(--muted); font-size: .8rem; }
+.stage-box .warn { color: var(--danger); font-size: .85rem; }
+.stage-box .stage-tools { display: flex; gap: .25rem; }
+.stage-box .stage-tools button { padding: .1rem .45rem; }
+.lane-out { align-items: center; color: var(--muted); display: flex; flex-wrap: wrap; font-size: .88rem; gap: .35rem; margin-top: .5rem; }
+.lane-add { margin-top: .5rem; }
 /* The Roles tab. */
 #roles-table { border-collapse: collapse; width: 100%; }
 #roles-table th, #roles-table td { border-bottom: 1px solid var(--line); padding: .5rem .75rem; text-align: left; vertical-align: top; }
@@ -128,6 +146,7 @@ button.danger-outline[disabled] { opacity: .45; }
 .subtabs button[aria-current='true'] { border-color: var(--accent); font-weight: 600; }
 #panel-layout [data-sub-panel] { display: none; }
 #panel-layout[data-sub='centers'] #layout-grid { display: grid; }
+#panel-layout[data-sub='stages'] #layout-stages { display: block; padding-bottom: 5rem; }
 #panel-layout[data-sub='questionnaires'] #layout-questionnaires, #panel-layout[data-sub='videos'] #layout-videos { display: block; padding-bottom: 5rem; }
 .q-card { border: 1px solid var(--line); border-radius: var(--radius-sm); margin-bottom: .75rem; padding: .75rem; }
 .q-card.new { background: #e3f5e1; }
