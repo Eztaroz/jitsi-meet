@@ -14,6 +14,19 @@ import type { IMove, Stage } from './rules.ts';
 export interface IAccountSnapshot {
     administrator: boolean;
     name?: string;
+
+    /** The names of the roles it held, kept by the entries that give or take a role. */
+    roles?: string[];
+}
+
+/** What the audit log keeps of a coordinator role, before and after a change. */
+export interface IRoleSnapshot {
+    acting: { centers: string[]; stages: string[]; };
+
+    /** The staff ids of the accounts that held it. */
+    holders: string[];
+    name: string;
+    viewing: { centers: string[]; stages: string[]; };
 }
 
 /** The issuer of the changes the accounts command line makes. */
@@ -25,13 +38,14 @@ export interface IAuditEntry {
      * For a video entry, what was asked: `play`, `stop` or `choose` (the video of a stage). For an NHSO bypass day,
      * `declare` or `cancel` (ADR 0020).
      */
-    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'declare' | 'play' | 'remove' | 'seed' | 'stop' | 'switch' | 'unadmin';
+    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'create' | 'declare' | 'delete' | 'grant' | 'play' | 'remove' | 'revoke' | 'seed'
+        | 'stop' | 'switch' | 'unadmin' | 'update';
 
     /** For a change of an account, what it was afterwards; null when it no longer exists. */
-    after?: IAccountSnapshot | null;
+    after?: IAccountSnapshot | IRoleSnapshot | null;
 
     /** For a change of an account, what it was before; null when it did not exist. */
-    before?: IAccountSnapshot | null;
+    before?: IAccountSnapshot | IRoleSnapshot | null;
     at: Date;
 
     /** How many surveys, or encounters of bypass days, an export held. */
@@ -53,7 +67,7 @@ export interface IAuditEntry {
     /** `system` for the hospital's system, or a coordinator's verified identity id. */
     issuer: string;
     kind: 'account' | 'call_next' | 'consultation_unrecorded' | 'doctor' | 'join' | 'layout' | 'move' | 'nhso_bypass' | 'nhso_bypass_export'
-        | 'questionnaire_sent' | 'reopen' | 'role' | 'stage' | 'survey_export' | 'video';
+        | 'questionnaire_sent' | 'reopen' | 'role' | 'role_change' | 'stage' | 'survey_export' | 'video';
 
     /** For an export of the NHSO bypass days, its last day, as `YYYY-MM-DD`. */
     lastDay?: string;
@@ -84,7 +98,7 @@ export interface IAuditEntry {
     /** For a video choice, the stage it is for. */
     stage?: string;
 
-    /** For a change of an account, its staff id. */
+    /** For a change of an account, its staff id; for a change of a role, the role's id. */
     target?: string;
     to?: Stage;
 
@@ -289,7 +303,7 @@ export function unrecordedEntry({ at, encounterId, reason }: { at: Date; encount
  * @returns {IAuditEntry}
  */
 export function accountEntry({ action, after, at, before, issuer, target }: {
-    action: 'add' | 'admin' | 'remove' | 'unadmin';
+    action: 'add' | 'admin' | 'grant' | 'remove' | 'revoke' | 'unadmin';
     after: IAccountSnapshot | null;
     at: Date;
     before: IAccountSnapshot | null;
@@ -297,6 +311,23 @@ export function accountEntry({ action, after, at, before, issuer, target }: {
     target: string;
 }): IAuditEntry {
     return { action, after, at, before, issuer, kind: 'account', outcome: 'ok', target };
+}
+
+/**
+ * The entry of a change an administrator made to a coordinator role: making it, editing it, or deleting it (ADR 0030).
+ *
+ * @param {Object} options - Options.
+ * @returns {IAuditEntry}
+ */
+export function roleChangeEntry({ action, after, at, before, issuer, target }: {
+    action: 'create' | 'delete' | 'update';
+    after: IRoleSnapshot | null;
+    at: Date;
+    before: IRoleSnapshot | null;
+    issuer: string;
+    target: string;
+}): IAuditEntry {
+    return { action, after, at, before, issuer, kind: 'role_change', outcome: 'ok', target };
 }
 
 /**

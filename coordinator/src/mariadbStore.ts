@@ -520,6 +520,40 @@ export class MariaDbStore implements IStore {
     }
 
     /**
+     * Reads the staff ids of the accounts that hold a role.
+     *
+     * @param {string} roleId - The role's id.
+     * @returns {string[]} Sorted.
+     */
+    roleHolders(roleId: string): string[] {
+        return this._client.select<{ staff_id: string; }>('SELECT staff_id FROM coordinator_role_holders WHERE role_id = ? '
+            + 'ORDER BY staff_id', [ roleId ]).map(r => r.staff_id);
+    }
+
+    /**
+     * Deletes a role and takes it from every account that holds it.
+     *
+     * @param {string} roleId - The role's id.
+     * @returns {boolean} Whether there was such a role.
+     */
+    removeCoordinatorRole(roleId: string): boolean {
+        this._client.query('DELETE FROM coordinator_role_holders WHERE role_id = ?', [ roleId ]);
+
+        return changed(this._client.query('DELETE FROM coordinator_roles WHERE id = ?', [ roleId ]));
+    }
+
+    /**
+     * Changes a role's name, Viewing and Acting.
+     *
+     * @param {ICoordinatorRole} role - The role, by its id.
+     * @returns {boolean} Whether there was such a role.
+     */
+    updateCoordinatorRole(role: ICoordinatorRole): boolean {
+        return changed(this._client.query('UPDATE coordinator_roles SET name = ?, viewing = ?, acting = ? WHERE id = ?',
+            [ role.name, JSON.stringify(role.viewing), JSON.stringify(role.acting), role.id ]));
+    }
+
+    /**
      * Reads the roles an account holds.
      *
      * @param {string} staffId - The staff id.

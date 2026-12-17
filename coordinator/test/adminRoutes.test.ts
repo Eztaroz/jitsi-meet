@@ -164,6 +164,7 @@ describe('the admin page and its API', () => {
                 after: { administrator: true, name: 'คนใหม่' },
                 at: at(11).toISOString(),
                 before: { administrator: false, name: 'คนใหม่' },
+                kind: 'account',
                 target: 'new-1',
                 who: 'command-line'
             },
@@ -172,6 +173,7 @@ describe('the admin page and its API', () => {
                 after: { administrator: false, name: 'คนใหม่' },
                 at: at(10).toISOString(),
                 before: null,
+                kind: 'account',
                 target: 'new-1',
                 who: 'command-line'
             }
@@ -229,6 +231,7 @@ describe('the admin page and its API', () => {
                 after: { administrator: false, name: 'คนใหม่' },
                 at: entries[0]?.at,
                 before: null,
+                kind: 'account',
                 target: 'new-1',
                 who: 'admin-1'
             });
