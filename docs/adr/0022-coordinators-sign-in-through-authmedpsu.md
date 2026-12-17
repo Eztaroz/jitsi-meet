@@ -4,6 +4,8 @@ status: accepted
 
 # Coordinators sign in through AuthMedPSU, and who is a coordinator is a list in the service's database
 
+> The token way no longer gives access of its own: it proves who someone is, must name a coordinator account, and is traded for a session in a role (ADR 0031). Accounts are now kept by administrators on the admin page, the command line staying as the bootstrap and break-glass path (ADR 0030).
+
 Until now a coordinator signed in to the screen by pasting a token from the hospital's issuer, or by arriving with one in the address (`#jwt=`). Coordinators now sign in with their faculty account through **AuthMedPSU**, the faculty's single sign-on, the same way the online appointment system signs its staff in (that project's ADR 0001 and 0002): OAuth 2.0 authorization code with PKCE, as a public client, scope `profile`, and who signed in read from UserInfo's `sub`, the staff id. The token way stays, folded under the button, for when AuthMedPSU is down and for the hospital's system that links with `#jwt=`.
 
 AuthMedPSU says who someone is, not that they are a coordinator: anyone with a faculty account, and anyone with ThaID, gets through it. So the service keeps **coordinator accounts**, a table of staff ids in its own database, added and removed by hand with `node src/coordinatorAccountsMain.ts`. A staff id that is not there is refused, and no account is made by signing in.
