@@ -4,12 +4,16 @@
  * hospital issuer's token included: administering is not something a system's token may do. Every request asks the
  * database whether the account is still an administrator, so taking the flag away refuses the next request.
  */
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 
-import { type IAccountSnapshot, type IAuditEntry, accountEntry } from './audit.ts';
+import { type IAccountSnapshot, type IAuditEntry, type IRoleSnapshot, accountEntry, roleChangeEntry } from './audit.ts';
 import { HttpError, readJson, send } from './http.ts';
+import { allStages } from './pathways.ts';
+import type { ICoordinatorRole, IRoleScope } from './roles.ts';
+import type { ILayout } from './rooms.ts';
 import { SignInError } from './screenAuth.ts';
 import { isSessionToken, verifySession } from './screenSession.ts';
 import type { ICoordinatorAccount, IStore } from './store.ts';
@@ -31,7 +35,7 @@ ADMIN_FILES['/admin/admin.js'] = {
 };
 
 /** The kinds of audit entries the History tab lists: the changes administrators and the command line make. */
-const HISTORY_KINDS: IAuditEntry['kind'][] = [ 'account' ];
+const HISTORY_KINDS: IAuditEntry['kind'][] = [ 'account', 'role_change' ];
 
 /** How many entries the History tab reads, newest first. */
 const HISTORY_LIMIT = 500;
@@ -43,8 +47,9 @@ const ACCOUNT_AUDIT_LIMIT = 5000;
 const STAFF_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 
 /** The store's part the admin API uses. */
-type AdminStore = Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'audit' | 'coordinatorAccount' | 'coordinatorAccounts'
-    | 'removeCoordinatorAccount' | 'setCoordinatorAdministrator'>;
+type AdminStore = Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'addCoordinatorRole' | 'audit' | 'coordinatorAccount'
+    | 'coordinatorAccounts' | 'coordinatorRole' | 'coordinatorRoles' | 'grantRole' | 'removeCoordinatorAccount'
+    | 'removeCoordinatorRole' | 'revokeRole' | 'roleHolders' | 'rolesOf' | 'setCoordinatorAdministrator' | 'updateCoordinatorRole'>;
 
 /**
  * What the audit log keeps of an account.
@@ -54,6 +59,42 @@ type AdminStore = Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'audit' | 
  */
 function snapshot(account: ICoordinatorAccount): IAccountSnapshot {
     return { administrator: Boolean(account.administrator), ...account.name ? { name: account.name } : {} };
+}
+
+/** What the layout offers a role: its centers and its stages, each with the name the screen shows. */
+function offered(layout: ILayout) {
+    return {
+        centers: layout.centers.map(c => ({ id: c.id, name: c.name ?? c.id })),
+        stages: allStages(layout).map(({ id, name }) => ({ id, name }))
+    };
+}
+
+/** What the audit log keeps of a role. */
+function roleSnapshot(role: ICoordinatorRole, holders: string[]): IRoleSnapshot {
+    return { acting: role.acting, holders, name: role.name, viewing: role.viewing };
+}
+
+/** Reads a scope out of a request body: lists of ids, each id once. */
+function scopeOf(value: unknown, what: string): IRoleScope {
+    const scope = value as { centers?: unknown; stages?: unknown; } | null;
+    const lists = [ scope?.centers, scope?.stages ];
+
+    if (!lists.every(list => Array.isArray(list) && list.every(id => typeof id === 'string' && id))) {
+        throw new HttpError(400, `${what} must name its centers and its stages`);
+    }
+
+    return { centers: [ ...new Set(scope?.centers as string[]) ], stages: [ ...new Set(scope?.stages as string[]) ] };
+}
+
+/**
+ * Reads the roles an account holds as the Accounts tab and its drawer show them.
+ *
+ * @param {AdminStore} store - The store.
+ * @param {string} staffId - The account.
+ * @returns {ICoordinatorRole[]}
+ */
+function rolesHeld(store: AdminStore, staffId: string): ICoordinatorRole[] {
+    return store.rolesOf(staffId);
 }
 
 /**
@@ -68,6 +109,7 @@ function historyEntry(entry: IAuditEntry) {
         after: entry.after ?? null,
         at: entry.at.toISOString(),
         before: entry.before ?? null,
+        kind: entry.kind,
         target: entry.target,
         who: entry.issuer
     };
@@ -79,10 +121,12 @@ function historyEntry(entry: IAuditEntry) {
  * @param {Object} options - Options.
  * @param {Object} options.sso - How coordinators sign in through AuthMedPSU: the accounts and the session key. Without
  * it there is no admin page.
+ * @param {Function} [options.layout] - The layout now: the centers and stages a role may name.
  * @param {Function} [options.now] - The clock; tests bring their own.
  * @returns {Function}
  */
-export function createAdminRoutes({ now = () => new Date(), sso }: {
+export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] }), now = () => new Date(), sso }: {
+    layout?: () => ILayout;
     now?: () => Date;
     sso?: { accounts: AdminStore; sessionKey: Buffer | string; };
 }) {
@@ -96,6 +140,78 @@ export function createAdminRoutes({ now = () => new Date(), sso }: {
         const administrators = sso?.accounts.coordinatorAccounts().filter(a => a.administrator) ?? [];
 
         return administrators.length === 1 && administrators[0]?.staffId === staffId;
+    }
+
+    /**
+     * Reads a role as the Roles tab shows it.
+     *
+     * @param {ICoordinatorRole} role - The role.
+     * @returns {Object}
+     */
+    function roleBody(role: ICoordinatorRole) {
+        const accounts = sso?.accounts;
+        const holders = (accounts?.roleHolders(role.id) ?? []).map(staffId => ({
+            name: accounts?.coordinatorAccount(staffId)?.name ?? null,
+            staffId
+        }));
+
+        return { acting: role.acting, holderCount: holders.length, holders, id: role.id, name: role.name, viewing: role.viewing };
+    }
+
+    /**
+     * Checks a role's name, Viewing, Acting and holders from a request body.
+     *
+     * @param {AdminStore} store - The store.
+     * @param {unknown} raw - The body.
+     * @param {ICoordinatorRole|undefined} existing - The role being edited, if it is one.
+     * @returns {Object} The role's parts and holders, or the refusal.
+     */
+    function checkedRole(store: AdminStore, raw: unknown, existing?: ICoordinatorRole):
+    { holders: string[]; role: Omit<ICoordinatorRole, 'id'>; } | { refusal: Record<string, unknown>; status: number; } {
+        const body = raw as { acting?: unknown; holders?: unknown; name?: unknown; viewing?: unknown; } | null;
+        const name = typeof body?.name === 'string' ? body.name.trim() : '';
+
+        if (!name) {
+            return { refusal: { error: 'empty_role_name' }, status: 400 };
+        }
+        if (store.coordinatorRoles().some(r => r.id !== existing?.id && r.name.toLowerCase() === name.toLowerCase())) {
+            return { refusal: { error: 'role_name_taken' }, status: 409 };
+        }
+
+        const viewing = scopeOf(body?.viewing, 'viewing');
+        const acting = scopeOf(body?.acting, 'acting');
+        const outside = [ ...acting.centers.filter(c => !viewing.centers.includes(c)),
+            ...acting.stages.filter(s => !viewing.stages.includes(s)) ];
+
+        if (outside.length) {
+            return { refusal: { error: 'acting_outside_viewing', ids: outside }, status: 400 };
+        }
+
+        const known = offered(layout());
+
+        // What the role already names stays allowed, so that a part taken from the layout later does not lock the role.
+        for (const [ list, ids, own, error ] of [
+            [ known.centers.map(c => c.id), viewing.centers, existing?.viewing.centers, 'unknown_center' ],
+            [ known.stages.map(s => s.id), viewing.stages, existing?.viewing.stages, 'unknown_stage' ]
+        ] as [string[], string[], string[] | undefined, string][]) {
+            const unknown = ids.filter(id => !list.includes(id) && !own?.includes(id));
+
+            if (unknown.length) {
+                return { refusal: { error, ids: unknown }, status: 400 };
+            }
+        }
+        if (body?.holders !== undefined && !(Array.isArray(body.holders) && body.holders.every(h => typeof h === 'string'))) {
+            throw new HttpError(400, 'holders must be a list of staff ids');
+        }
+
+        const holders = [ ...new Set((body?.holders ?? []) as string[]) ].sort();
+        const missing = holders.filter(h => !store.coordinatorAccount(h));
+
+        if (missing.length) {
+            return { refusal: { error: 'unknown_account', ids: missing }, status: 400 };
+        }
+
+        return { holders, role: { acting, name, viewing } };
     }
 
     /**
@@ -178,6 +294,150 @@ export function createAdminRoutes({ now = () => new Date(), sso }: {
         }
 
         const accounts = sso.accounts;
+        const roleRoute = /^\/roles\/([^/]+)$/u.exec(route);
+        const roleTarget = roleRoute ? decodeURIComponent(roleRoute[1] ?? '') : '';
+
+        if (route === '/roles' && req.method === 'GET') {
+            send(res, 200, { ...offered(layout()), roles: accounts.coordinatorRoles().map(roleBody) });
+
+            return;
+        }
+        if (route === '/roles' && req.method === 'POST') {
+            const checked = checkedRole(accounts, await readJson(req));
+
+            if ('refusal' in checked) {
+                send(res, checked.status, checked.refusal);
+
+                return;
+            }
+
+            const role: ICoordinatorRole = { ...checked.role, id: `role-${randomUUID().slice(0, 8)}` };
+
+            accounts.addCoordinatorRole(role);
+            for (const holder of checked.holders) {
+                accounts.grantRole(holder, role.id);
+            }
+            accounts.addAudit(roleChangeEntry({
+                action: 'create',
+                after: roleSnapshot(role, checked.holders),
+                at: now(),
+                before: null,
+                issuer: administrator.id,
+                target: role.id
+            }));
+            send(res, 201, roleBody(role));
+
+            return;
+        }
+        if (roleRoute && req.method === 'GET') {
+            const role = accounts.coordinatorRole(roleTarget);
+
+            if (!role) {
+                throw new HttpError(404, 'unknown role');
+            }
+            send(res, 200, roleBody(role));
+
+            return;
+        }
+        if (roleRoute && req.method === 'PUT') {
+            const before = accounts.coordinatorRole(roleTarget);
+
+            if (!before) {
+                throw new HttpError(404, 'unknown role');
+            }
+
+            const checked = checkedRole(accounts, await readJson(req), before);
+
+            if ('refusal' in checked) {
+                send(res, checked.status, checked.refusal);
+
+                return;
+            }
+
+            const heldBefore = accounts.roleHolders(before.id);
+            const role: ICoordinatorRole = { ...checked.role, id: before.id };
+
+            accounts.updateCoordinatorRole(role);
+            for (const holder of checked.holders.filter(h => !heldBefore.includes(h))) {
+                accounts.grantRole(holder, role.id);
+            }
+            for (const holder of heldBefore.filter(h => !checked.holders.includes(h))) {
+                accounts.revokeRole(holder, role.id);
+            }
+            accounts.addAudit(roleChangeEntry({
+                action: 'update',
+                after: roleSnapshot(role, checked.holders),
+                at: now(),
+                before: roleSnapshot(before, heldBefore),
+                issuer: administrator.id,
+                target: role.id
+            }));
+            send(res, 200, roleBody(role));
+
+            return;
+        }
+        if (roleRoute && req.method === 'DELETE') {
+            const before = accounts.coordinatorRole(roleTarget);
+
+            if (!before) {
+                throw new HttpError(404, 'unknown role');
+            }
+
+            // Deleting a role still held is allowed: its holders' sessions in it are sent to the picker at their next request.
+            const heldBefore = accounts.roleHolders(before.id);
+
+            accounts.removeCoordinatorRole(before.id);
+            accounts.addAudit(roleChangeEntry({
+                action: 'delete',
+                after: null,
+                at: now(),
+                before: roleSnapshot(before, heldBefore),
+                issuer: administrator.id,
+                target: before.id
+            }));
+            res.writeHead(204, { 'cache-control': 'no-store' });
+            res.end();
+
+            return;
+        }
+
+        const heldRoute = /^\/accounts\/([^/]+)\/roles\/([^/]+)$/u.exec(route);
+
+        if (heldRoute && (req.method === 'PUT' || req.method === 'DELETE')) {
+            const staffId = decodeURIComponent(heldRoute[1] ?? '');
+            const roleId = decodeURIComponent(heldRoute[2] ?? '');
+            const account = accounts.coordinatorAccount(staffId);
+            const role = accounts.coordinatorRole(roleId);
+
+            if (!account || !role) {
+                throw new HttpError(404, account ? 'unknown role' : 'unknown account');
+            }
+
+            const held = rolesHeld(accounts, staffId).map(r => r.name);
+            const holds = held.includes(role.name);
+
+            if (holds !== (req.method === 'PUT')) {
+                const after = req.method === 'PUT' ? [ ...held, role.name ].sort() : held.filter(n => n !== role.name);
+
+                if (req.method === 'PUT') {
+                    accounts.grantRole(staffId, roleId);
+                } else {
+                    accounts.revokeRole(staffId, roleId);
+                }
+                accounts.addAudit(accountEntry({
+                    action: req.method === 'PUT' ? 'grant' : 'revoke',
+                    after: { ...snapshot(account), roles: after },
+                    at: now(),
+                    before: { ...snapshot(account), roles: held },
+                    issuer: administrator.id,
+                    target: staffId
+                }));
+            }
+            send(res, 200, { ...accountDetail(accounts, staffId), lastAdministrator: isLastAdministrator(staffId) });
+
+            return;
+        }
+
         const accountRoute = /^\/accounts\/([^/]+)$/u.exec(route);
         const target = accountRoute ? decodeURIComponent(accountRoute[1] ?? '') : '';
 
@@ -190,7 +450,7 @@ export function createAdminRoutes({ now = () => new Date(), sso }: {
                     lastChange.set(entry.target, historyEntry(entry));
                 }
             }
-            send(res, 200, { accounts: accounts.coordinatorAccounts().map(a => accountBody(a, lastChange.get(a.staffId))) });
+            send(res, 200, { accounts: accounts.coordinatorAccounts().map(a => accountBody(a, accounts.rolesOf(a.staffId), lastChange.get(a.staffId))) });
 
             return;
         }
@@ -311,17 +571,17 @@ export function createAdminRoutes({ now = () => new Date(), sso }: {
  * Reads what the Accounts tab shows of an account.
  *
  * @param {ICoordinatorAccount} account - The account.
+ * @param {ICoordinatorRole[]} roles - The roles it holds.
  * @param {Object|undefined} lastChange - Its last change in the audit log.
  * @returns {Object}
  */
-function accountBody(account: ICoordinatorAccount, lastChange?: ReturnType<typeof historyEntry>) {
+function accountBody(account: ICoordinatorAccount, roles: ICoordinatorRole[], lastChange?: ReturnType<typeof historyEntry>) {
     return {
         addedAt: account.addedAt.toISOString(),
         administrator: Boolean(account.administrator),
         lastChange: lastChange ? { action: lastChange.action, at: lastChange.at, who: lastChange.who } : null,
         name: account.name ?? null,
-        // Roles land with their own ticket: until then an account holds none.
-        roles: [] as string[],
+        roles: roles.map(r => ({ acting: r.acting, id: r.id, name: r.name, viewing: r.viewing })),
         signedInAt: account.signedInAt?.toISOString() ?? null,
         staffId: account.staffId
     };
@@ -344,5 +604,5 @@ function accountDetail(store: AdminStore, staffId: string) {
     const history = store.audit(ACCOUNT_AUDIT_LIMIT).filter(e => e.kind === 'account' && e.target === staffId)
         .map(historyEntry);
 
-    return { ...accountBody(account, history[0]), history };
+    return { ...accountBody(account, store.rolesOf(staffId), history[0]), history };
 }
