@@ -33,7 +33,7 @@ describe('the default pathway', () => {
         assert.ok(!('reason' in resolved));
         assert.deepEqual(resolved.pathway.stages.map(s => s.id),
             [ 'waiting', 'registration', 'intake', 'examination', 'aftercare', 'billing', 'pharmacy', 'done' ]);
-        assert.ok(resolved.pathway.stages.every(s => (/[฀-๿]/u).test(s.name)));
+        assert.ok(allStages(layoutOf({})).every(s => (/[฀-๿]/u).test(s.name)));
     });
 
     it('is used when no layout is configured at all', () => {

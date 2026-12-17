@@ -53,21 +53,32 @@ export interface IStation {
     /** The room name of the station's lounge. */
     lounge: string;
 
+    /** What the coordinator's screen calls the station; unset, its id. */
+    name?: string;
+
     /** The stages it serves: at least one, and `examination` only alone. */
     stages: StationStage[];
 }
 
-/** One step of a pathway: its id, its Thai name and the waiting video played by default while a patient waits in it. */
-export interface IStage {
-    defaultVideo?: string;
+/** A stage of the deployment-wide stage catalog: one id and one name, whatever pathway lists it (ADR 0029). */
+export interface ICatalogStage {
     id: string;
     name: string;
+}
+
+/** One step of a pathway: a catalog stage and the waiting video played by default while a patient waits in it. */
+export interface IPathwayStage {
+    defaultVideo?: string;
+    id: string;
 }
 
 /** The stages an encounter goes through, in order, from `waiting` to `done` (ADR 0013). */
 export interface IPathway {
     id: string;
-    stages: IStage[];
+
+    /** What the coordinator's screen calls the pathway; unset, its id. */
+    name?: string;
+    stages: IPathwayStage[];
 }
 
 /** A specialty service of a center; it may have a pathway of its own. */
@@ -87,6 +98,9 @@ export interface ICenter {
     clinics?: IClinic[];
     id: string;
 
+    /** What the coordinator's screen calls the center; unset, its id. */
+    name?: string;
+
     /** The id of the center's own pathway, one of `pathways`; unset, the default one. */
     pathway?: string;
 
@@ -105,6 +119,9 @@ export interface IVideo {
 /** The parts of the hospital the deployment serves, each with its stations (`GLOSSARY.md`). */
 export interface ILayout {
     centers: ICenter[];
+
+    /** The deployment's stages, each named once; the pathways list them by id (ADR 0029). */
+    stages: ICatalogStage[];
 
     /** The health questionnaires the deployment offers. */
     questionnaires?: IQuestionnaire[];
@@ -147,7 +164,7 @@ export interface IRoom {
  * @param {ILayout} layout - The layout.
  * @returns {IStation[]}
  */
-export function stationsOf(layout: ILayout): IStation[] {
+export function stationsOf(layout: Pick<ILayout, 'centers'>): IStation[] {
     return layout.centers.flatMap(c => c.stations);
 }
 
@@ -158,7 +175,7 @@ export function stationsOf(layout: ILayout): IStation[] {
  * @param {string} room - A room name, as Prosody or a person writes it.
  * @returns {IStation|undefined}
  */
-export function stationOfLounge(layout: ILayout, room: string): IStation | undefined {
+export function stationOfLounge(layout: Pick<ILayout, 'centers'>, room: string): IStation | undefined {
     return stationsOf(layout).find(s => sameRoom(s.lounge, room));
 }
 
@@ -245,7 +262,7 @@ function decodeRoomName(name: string): string {
  * @param {IRoleMarkers} markers - Which identities are patients and which staff.
  * @returns {IRoom[]}
  */
-export function describeRooms(raw: unknown, markers: IRoleMarkers, layout: ILayout = { centers: [] }): IRoom[] {
+export function describeRooms(raw: unknown, markers: IRoleMarkers, layout: Pick<ILayout, 'centers'> = { centers: [] }): IRoom[] {
     const rooms = (raw as { rooms?: unknown; } | undefined)?.rooms;
     const open = describeOpenRooms(Array.isArray(rooms) ? rooms : [], markers, layout);
     const isOpen = (configured: string) => open.some(r => sameRoom(r.name, configured));
@@ -278,7 +295,7 @@ export function sameRoom(a: string, b: string): boolean {
  * @param {ILayout} layout - The configured rooms.
  * @returns {IRoom[]}
  */
-function describeOpenRooms(rooms: { name?: string; occupants?: unknown; }[], markers: IRoleMarkers, layout: ILayout): IRoom[] {
+function describeOpenRooms(rooms: { name?: string; occupants?: unknown; }[], markers: IRoleMarkers, layout: Pick<ILayout, 'centers'>): IRoom[] {
     // Jicofo opens a room of its own every few seconds to check its health; it is nobody's room.
     const participants = rooms.filter(room => !(room.name ?? '').startsWith(JICOFO_HEALTH_CHECK_ROOM));
 

@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 import { type IVideoPlayer, VideoPlayerUnavailableError } from '../src/videoPlayer.ts';
 
