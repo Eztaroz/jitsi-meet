@@ -10,7 +10,7 @@ import { inRole } from './actingRole.ts';
 import { AuthMedPsuError, type IAuthMedPsuConfig, authorizeUrl, newPkce, signedInUser } from './authMedPsu.ts';
 import type { CoordinatorService } from './coordinatorService.ts';
 import { encounterBody } from './encounterBody.ts';
-import { HttpError, readJson, send } from './http.ts';
+import { HttpError, readJson, safeDecode, send } from './http.ts';
 import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import { ProsodyUnavailableError } from './prosody.ts';
@@ -682,7 +682,7 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
 
                 if (reopening) {
                     const { blocking, encounter, queuePosition, refused } = await service.reopenEncounter(
-                        decodeURIComponent(reopening[1]), coordinator.id);
+                        safeDecode(reopening[1]), coordinator.id);
 
                     if (refused === 'unknown_encounter') {
                         send(res, 404, { error: refused });

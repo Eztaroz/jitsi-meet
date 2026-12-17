@@ -10,7 +10,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 
 import { type IAccountSnapshot, type IAuditEntry, type IRoleSnapshot, accountEntry, roleChangeEntry } from './audit.ts';
-import { HttpError, readJson, send } from './http.ts';
+import { HttpError, readJson, safeDecode, send } from './http.ts';
+import { log } from './log.ts';
 import { allStages } from './pathways.ts';
 import type { ICoordinatorRole, IRoleScope } from './roles.ts';
 import type { ILayout } from './rooms.ts';
@@ -278,7 +279,16 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
             return;
         }
         accounts.saveLayout(plan.stored, plan.audit);
-        running.replaceLayout(plan.layout);
+
+        // planSave checked this very layout, so a refusal here is a bug; say so rather than answer as if it were in use.
+        const refusal = running.replaceLayout(plan.layout);
+
+        if (refusal) {
+            log.error('the saved layout was refused by the running service', { rule: refusal.rule });
+            send(res, 500, { error: 'layout_not_applied' });
+
+            return;
+        }
         send(res, 200, layoutBody(accounts.layout(), usedBy(accounts, running)));
     }
 
@@ -451,7 +461,7 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         }
 
         const roleRoute = /^\/roles\/([^/]+)$/u.exec(route);
-        const roleTarget = roleRoute ? decodeURIComponent(roleRoute[1] ?? '') : '';
+        const roleTarget = roleRoute ? safeDecode(roleRoute[1]) : '';
 
         if (route === '/roles' && req.method === 'GET') {
             send(res, 200, { ...offered(layout()), roles: accounts.coordinatorRoles().map(roleBody) });
@@ -560,8 +570,8 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         const heldRoute = /^\/accounts\/([^/]+)\/roles\/([^/]+)$/u.exec(route);
 
         if (heldRoute && (req.method === 'PUT' || req.method === 'DELETE')) {
-            const staffId = decodeURIComponent(heldRoute[1] ?? '');
-            const roleId = decodeURIComponent(heldRoute[2] ?? '');
+            const staffId = safeDecode(heldRoute[1]);
+            const roleId = safeDecode(heldRoute[2]);
             const account = accounts.coordinatorAccount(staffId);
             const role = accounts.coordinatorRole(roleId);
 
@@ -595,7 +605,7 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         }
 
         const accountRoute = /^\/accounts\/([^/]+)$/u.exec(route);
-        const target = accountRoute ? decodeURIComponent(accountRoute[1] ?? '') : '';
+        const target = accountRoute ? safeDecode(accountRoute[1]) : '';
 
         if (route === '/accounts' && req.method === 'GET') {
             const entries = accounts.audit(ACCOUNT_AUDIT_LIMIT, [ 'account' ]);

@@ -217,6 +217,19 @@ describe('the admin page and its API', () => {
         });
     });
 
+    it('answers a path that is not valid percent-encoding with 400, not a server error', async () => {
+        for (const route of [ '/accounts/%E0%A4%A', '/roles/%E0%A4%A' ]) {
+            const response = await ask(route, session('admin-1'));
+
+            assert.equal(response.status, 400, route);
+        }
+
+        const held = await fetch(`${base}/admin/api/accounts/a/roles/%E0%A4%A`,
+            { headers: { authorization: `Bearer ${session('admin-1')}` }, method: 'PUT' });
+
+        assert.equal(held.status, 400);
+    });
+
     describe('accounts', () => {
         /** Sends a change to the admin API as an administrator, unless told otherwise. */
         const send = (method: string, route: string, body?: unknown, token = session('admin-1')) =>

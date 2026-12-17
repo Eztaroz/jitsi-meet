@@ -79,3 +79,18 @@ async function readBody(req: IncomingMessage, maxBytes: number): Promise<unknown
         throw new HttpError(400, 'request body must be JSON');
     }
 }
+
+/**
+ * Decodes one segment of a request path.
+ *
+ * @param {string|undefined} segment - The segment, as matched in the path.
+ * @returns {string} The decoded segment.
+ * @throws {HttpError} 400 when it is not valid percent-encoding, rather than the `URIError` a plain decode throws.
+ */
+export function safeDecode(segment: string | undefined): string {
+    try {
+        return decodeURIComponent(segment ?? '');
+    } catch {
+        throw new HttpError(400, 'the path is not valid percent-encoding');
+    }
+}

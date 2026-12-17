@@ -290,6 +290,12 @@ describe('Acting enforced on the screen API (ADR 0030)', () => {
         });
     });
 
+    describe('a path that is not valid percent-encoding', () => {
+        it('is answered with 400 by the screen\'s reopen route, not a server error', async () => {
+            assert.equal((await screen(EVERYTHING, 'POST', '/encounters/%E0%A4%A/reopen')).status, 400);
+        });
+    });
+
     describe('joining a patient\'s room', () => {
         it('needs Acting on the encounter\'s center and current stage', async () => {
             await visit('2000005', 'c1', 'a1', 'registration');
