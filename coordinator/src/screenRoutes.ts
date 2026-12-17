@@ -112,7 +112,7 @@ function screenTelemed(service: CoordinatorService, rooms: IRoom[]) {
 
 /** What the list gives of each telemed appointment, which names a patient: nothing else of it is sent. */
 const LISTED_FIELDS = [
-    'card', 'clinic', 'doctorCode', 'hn', 'lateMinutes', 'name', 'stage', 'status', 'time'
+    'card', 'clinic', 'doctorCode', 'doneCard', 'hn', 'lateMinutes', 'name', 'stage', 'status', 'time'
 ] as const satisfies readonly (keyof ITelemedState)[];
 
 /**

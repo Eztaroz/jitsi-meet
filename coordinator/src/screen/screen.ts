@@ -48,6 +48,17 @@
         done: 'encounter เสร็จแล้ว จึงไม่มีการ์ดให้ไป'
     };
 
+    /** The name of the lane of today's done encounters, which is the board's last. */
+    const DONE_LANE = 'เสร็จสิ้นวันนี้';
+
+    /** Why the service would not reopen an encounter (ADR 0032). */
+    const REOPEN_REFUSALS: Record<string, string> = {
+        'hn_has_open_encounter': 'เปิดกลับไม่ได้: HN นี้มี encounter อื่นเปิดอยู่',
+        'not_done_today': 'เปิดกลับไม่ได้: encounter นี้ไม่ได้เสร็จสิ้นวันนี้',
+        'stage_not_in_pathway': 'เปิดกลับไม่ได้: ขั้นก่อนเสร็จไม่อยู่ใน pathway ของคลินิกนี้แล้ว',
+        'unknown_encounter': 'ไม่พบ encounter นี้'
+    };
+
     /** How long a notice that something went well stays; one that something went wrong stays until it is closed. */
     const OK_NOTICE_MS = 5000;
 
@@ -280,7 +291,15 @@
     }
 
     interface IResult {
-        body: { error?: string; reason?: string; state?: string; token?: string; };
+        body: {
+            clinic?: string;
+            error?: string;
+            queuePosition?: number;
+            reason?: string;
+            stage?: string;
+            state?: string;
+            token?: string;
+        };
         status: number;
     }
 
@@ -303,9 +322,43 @@
         name: string;
     }
 
+    /** An encounter marked done today, as the done lane and its panel have it (ADR 0032). */
+    interface IDoneEntry {
+        appointmentTime?: string;
+        clinic?: string;
+        doctor?: string;
+
+        /** When it was marked done. */
+        doneAt: string;
+
+        /** Who marked it: a staff id, or `system`. */
+        doneBy?: string;
+
+        /** The name of the account that marked it, if the service knows it. */
+        doneByName?: string;
+        encounterId: string;
+
+        /** Every stage it entered, in order, with when and its name. */
+        history: { at: string; name: string; stage: string; }[];
+        hn: string;
+
+        /** Whether the patient is in their room now. */
+        inRoom: boolean;
+
+        /** The stages of the encounter's pathway, in order, from `waiting` to `done`. */
+        pathwayStages: string[];
+
+        /** The stage it returns to when reopened. */
+        stageBefore: string;
+        stageBeforeName: string;
+    }
+
     interface IState {
         clinics: IClinic[];
         coordinator: { id: string; name?: string; };
+
+        /** Today's done encounters, newest first (ADR 0032). */
+        done?: IDoneEntry[];
         examination: IExamination;
         moves: IMove[];
 
@@ -340,6 +393,9 @@
 
         /** The patient's card on the board, if they have one: of an encounter in a queue, or of their room. */
         card?: ICardRef;
+
+        /** The card of the done encounter in the done lane, for an appointment that is done and can be reopened. */
+        doneCard?: { encounterId: string; };
 
         /** The clinic's id. */
         clinic: string;
@@ -453,6 +509,14 @@
 
     /** The encounter whose panel is open, if one is. */
     let selected: string | undefined;
+
+    /** Whether the open panel is of an encounter that is done, and whether its foot asks to confirm reopening. */
+    let selectedDone = false;
+    let reopenAsk = false;
+
+    /** Whether the done lane is folded to a strip by the coordinator, and its cards by encounter. */
+    let doneLaneFolded = false;
+    const doneNodes = new Map<string, HTMLElement>();
 
     /** The health questionnaires the deployment offers, and those sent to each open encounter, from the last refresh. */
     let questionnaires: IQuestionnaires = { catalogue: [],
@@ -1227,6 +1291,7 @@
             serving: STAGE_NAMES[stage ?? ''] ?? 'ระหว่างบริการ'
         }[status];
         const nowhere = NO_CARD[status === 'done' ? 'done' : 'absent'];
+        const { doneCard } = appointment;
 
         chip.title = [
             `HN ${hn}`,
@@ -1234,16 +1299,24 @@
             `แพทย์ ${doctorCode}`,
             stands,
             ...lateMinutes === undefined ? [] : [ `สาย ${lateMinutes} นาที` ],
-            card ? 'กดเพื่อไปที่การ์ด' : nowhere
+            doneCard ? 'กดเพื่อไปที่การ์ดในช่องเสร็จสิ้นวันนี้' : card ? 'กดเพื่อไปที่การ์ด' : nowhere
         ].join(' · ');
         chip.dataset.state = status;
         chip.dataset.late = String(lateMinutes !== undefined);
-        chip.dataset.go = String(Boolean(card));
+        chip.dataset.go = String(Boolean(card || doneCard));
         setText(part('.ap-time'), time ?? '—');
         setText(part('.ap-name'), name || `HN ${hn}`);
         late.hidden = lateMinutes === undefined;
         setText(late, lateMinutes === undefined ? '' : `+${lateMinutes}`);
-        chip.onclick = () => card ? goToCard(card) : say(`HN ${hn}: ${nowhere}`);
+        chip.onclick = () => {
+            if (doneCard) {
+                goToDone(doneCard.encounterId);
+            } else if (card) {
+                goToCard(card);
+            } else {
+                say(`HN ${hn}: ${nowhere}`);
+            }
+        };
     }
 
     /**
@@ -2061,7 +2134,7 @@
         const focused = document.activeElement as HTMLElement | null;
         const drawn = new Set<string>();
 
-        arrange(list, STAGES.map(([ id, name, iconName ], index) => {
+        arrange(list, [ ...STAGES.map(([ id, name, iconName ], index) => {
             const column = kept(columnNodes, id, () => createColumn(id, name, iconName));
             const entries = queues[id] ?? [];
             const body = column.querySelector('.col-body') as HTMLElement;
@@ -2088,11 +2161,12 @@
             }
 
             return column;
-        }));
+        }), drawDoneLane() ]);
         // A column with patients shares the width, up to a card's comfortable width: a lone column stretched across
         // the screen pushes a card's wait and action far from its HN.
         list.style.gridTemplateColumns = STAGES
-            .map(([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : '2.8rem')
+            .map((([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : '2.8rem') as (stage: [string, string, string]) => string)
+            .concat(doneNodes.size && !doneLaneFolded ? 'minmax(14rem, 20rem)' : '2.8rem')
             .join(' ');
         ticketNodes.forEach((_, key) => drawn.has(key) || ticketNodes.delete(key));
 
@@ -2100,6 +2174,480 @@
         if (focused?.isConnected && document.activeElement !== focused) {
             focused.focus({ preventScroll: true });
         }
+    }
+
+    /**
+     * Draws the last lane of the board: today's done encounters, newest first, which can be reopened (ADR 0032). It
+     * folds to a strip, and is a strip while there is nothing in it.
+     *
+     * @returns {HTMLElement}
+     */
+    function drawDoneLane(): HTMLElement {
+        const column = kept(columnNodes, '#done', createDoneColumn);
+        const entries = (latest?.done ?? []).filter(d => !CLINIC_SHOWN || d.clinic === CLINIC_SHOWN);
+        const folded = doneLaneFolded && entries.length > 0;
+        const body = column.querySelector('.col-body') as HTMLElement;
+        const fold = column.querySelector('.lane-fold') as HTMLButtonElement;
+        const drawn = new Set<string>();
+
+        column.classList.toggle('collapsed', folded || !entries.length);
+        fold.setAttribute('aria-expanded', String(!folded && entries.length > 0));
+        fold.title = folded ? 'กดเพื่อดูรายการที่เสร็จสิ้นวันนี้' : entries.length ? 'กดเพื่อย่อช่องนี้' : '';
+        setText(column.querySelector('h3 .count') as Element, String(entries.length));
+        arrange(body, entries.map(d => {
+            const card = kept(doneNodes, d.encounterId, () => createDoneCard(d));
+
+            drawn.add(d.encounterId);
+            updateDoneCard(card, d);
+
+            return card;
+        }));
+        doneNodes.forEach((_, key) => drawn.has(key) || doneNodes.delete(key));
+
+        return column;
+    }
+
+    /**
+     * Makes the done lane: its head, which folds it, and the body its cards go in.
+     *
+     * @returns {HTMLElement}
+     */
+    function createDoneColumn(): HTMLElement {
+        const column = el('div', undefined, 'queue');
+        const title = el('h3');
+        const fold = el('button', DONE_LANE, 'stage-name lane-fold');
+
+        column.id = 'queue-done';
+        column.dataset.stage = 'done';
+        fold.type = 'button';
+        fold.addEventListener('click', () => {
+            doneLaneFolded = !doneLaneFolded;
+            if (latest) {
+                drawBoard(latest);
+            }
+        });
+        title.appendChild(el('span', undefined, 'tile')).appendChild(icon('check'));
+        title.append(fold, el('span', undefined, 'count'));
+        column.append(title, el('div', undefined, 'col-body'));
+
+        return column;
+    }
+
+    /**
+     * Makes the card of a done encounter. A click anywhere on it opens its panel.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {HTMLElement}
+     */
+    function createDoneCard(done: IDoneEntry): HTMLElement {
+        const ticket = el('div', undefined, 'ticket done-card');
+        const face = el('div', undefined, 'queue-entry');
+        const open = el('button', undefined, 'card-open');
+        const hn = button(done.hn, 'hn-link');
+
+        open.type = 'button';
+        open.setAttribute('aria-haspopup', 'dialog');
+        open.setAttribute('aria-label', `รายละเอียดของ ${done.hn} ที่เสร็จสิ้นแล้ว`);
+        open.addEventListener('click', () => openDoneDetail(done.encounterId));
+        ticket.addEventListener('click', event => {
+            if (event.detail < 2 && !(event.target as Element).closest('button')) {
+                openDoneDetail(done.encounterId);
+            }
+        });
+        hn.title = 'ดูห้องของผู้ป่วย';
+        hn.addEventListener('click', () => revealRoom(done.hn));
+        face.dataset.encounter = done.encounterId;
+        face.append(open, el('div', undefined, 'card-line'), el('div', undefined, 'done-meta'));
+        face.querySelector('.card-line')?.append(hn, el('span', undefined, 'done-time'));
+        ticket.appendChild(face);
+
+        return ticket;
+    }
+
+    /**
+     * The name a done encounter's marker goes by.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {string}
+     */
+    function doneByName(done: IDoneEntry): string {
+        if (done.doneBy === 'system') {
+            return 'ระบบโรงพยาบาล';
+        }
+
+        return done.doneByName || done.doneBy || '—';
+    }
+
+    /**
+     * Brings a done card up to date: when it was done, by whom, from which stage, and whether its patient has left.
+     *
+     * @param {HTMLElement} card - The card.
+     * @param {Object} done - The done encounter.
+     * @returns {void}
+     */
+    function updateDoneCard(card: HTMLElement, done: IDoneEntry): void {
+        const meta = card.querySelector('.done-meta') as HTMLElement;
+        const line = card.querySelector('.card-line') as HTMLElement;
+
+        setText(line.querySelector('.done-time') as Element, clockTime(done.doneAt));
+        if (changed(meta, [ done, CLINIC_NAMES[done.clinic ?? ''] ])) {
+            meta.textContent = '';
+            if (done.clinic && !CLINIC_SHOWN) {
+                meta.appendChild(el('span', CLINIC_NAMES[done.clinic] ?? done.clinic, 'badge clinic'));
+            }
+            meta.append(el('span', `ก่อนเสร็จ: ${done.stageBeforeName}`), el('span', `โดย ${doneByName(done)}`));
+            if (!done.inRoom) {
+                meta.appendChild(el('span', 'ออกจากห้องแล้ว'));
+            }
+        }
+        card.dataset.selected = String(selectedDone && selected === done.encounterId);
+    }
+
+    /**
+     * Opens a done encounter's panel over the board.
+     *
+     * @param {string} encounterId - The encounter.
+     * @returns {void}
+     */
+    function openDoneDetail(encounterId: string): void {
+        selected = encounterId;
+        selectedDone = true;
+        reopenAsk = false;
+        $('detail').hidden = false;
+        setBehindDetail(true);
+        drawDetail();
+        $('detail').querySelector<HTMLElement>('.sheet-close')?.focus();
+    }
+
+    /**
+     * What stops a done encounter being reopened, if the screen can tell: its patient has another open encounter, or
+     * the stage before done has left its pathway.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {Object|undefined} The words, and the other encounter's card when there is one.
+     */
+    function reopenBlock(done: IDoneEntry): { go?: string; text: string; } | undefined {
+        const other = allEntries().find(e => e.hn === done.hn);
+
+        if (other) {
+            const stage = STAGE_NAMES[stageOf(other)] ?? stageOf(other);
+            const clinic = other.clinic ? CLINIC_NAMES[other.clinic] ?? other.clinic : '';
+
+            return { go: other.encounterId,
+                text: `เปิดกลับไม่ได้: HN นี้มี encounter อื่นเปิดอยู่${clinic ? `ที่คลินิก ${clinic}` : ''} ขั้น “${stage}” ต้องจัดการอันนั้นก่อน` };
+        }
+        if (!done.pathwayStages.includes(done.stageBefore)) {
+            return { text: `เปิดกลับไม่ได้: ขั้น “${done.stageBeforeName}” ไม่อยู่ใน pathway ของคลินิกนี้แล้ว` };
+        }
+
+        return undefined;
+    }
+
+    /**
+     * The stage an open encounter is in, by its entry's history.
+     *
+     * @param {Object} entry - The encounter's entry in its queue.
+     * @returns {string}
+     */
+    function stageOf(entry: IQueueEntry): string {
+        return entry.history[entry.history.length - 1]?.stage ?? '';
+    }
+
+    /**
+     * The place a done encounter would have in its stage's queue if it were reopened now: where its time in that stage
+     * puts it among those waiting there (in examination, among its doctor's).
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {number}
+     */
+    function reopenPlace(done: IDoneEntry): number {
+        const since = Date.parse(done.history[done.history.length - 2]?.at ?? done.doneAt);
+        const queue = done.stageBefore === 'examination'
+            ? (done.doctor === undefined ? latest?.examination.unassigned : latest?.examination.doctors[done.doctor])
+            : latest?.queues[done.stageBefore];
+
+        return 1 + (queue ?? []).filter(e => Date.parse(e.history[e.history.length - 1]?.at ?? '') < since).length;
+    }
+
+    /**
+     * Draws the open panel of a done encounter: the facts, its pathway with where it will return to, and in the foot the
+     * way to reopen it, or why that cannot be.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {void}
+     */
+    function drawDoneDetail(done: IDoneEntry): void {
+        const holder = $('detail');
+        let sheet = holder.querySelector<HTMLElement>('.sheet');
+
+        if (sheet && sheet.dataset.kind !== 'done') {
+            sheet.remove();
+            sheet = null;
+        }
+        if (!sheet) {
+            sheet = holder.appendChild(createDoneSheet(done));
+        }
+        if (sheet.dataset.key !== done.encounterId) {
+            sheet.dataset.key = done.encounterId;
+            reopenAsk = false;
+        }
+
+        const block = reopenBlock(done);
+        const place = reopenPlace(done);
+
+        if (changed(sheet, [ done, block, place, reopenAsk, CLINIC_NAMES ])) {
+            fillDoneSheet(sheet, done, block, place);
+        }
+        doneNodes.forEach((card, key) => {
+            card.dataset.selected = String(key === done.encounterId);
+        });
+    }
+
+    /**
+     * Makes the panel of a done encounter, with the places its parts are drawn in.
+     *
+     * @param {Object} done - The done encounter.
+     * @returns {HTMLElement}
+     */
+    function createDoneSheet(done: IDoneEntry): HTMLElement {
+        const sheet = el('aside', undefined, 'sheet');
+        const head = el('div', undefined, 'sheet-head');
+        const top = el('div', undefined, 'sheet-top');
+        const title = el('div', undefined, 'sheet-title');
+        const hn = button(done.hn, 'hn-link sheet-hn');
+        const close = el('button', undefined, 'sheet-close ghost');
+
+        sheet.dataset.kind = 'done';
+        sheet.setAttribute('role', 'dialog');
+        sheet.setAttribute('aria-modal', 'true');
+        sheet.setAttribute('aria-label', `รายละเอียดผู้ป่วย HN ${done.hn} ที่เสร็จสิ้นแล้ว`);
+        hn.title = 'ดูห้องของผู้ป่วย';
+        hn.addEventListener('click', () => revealRoom(done.hn));
+        close.type = 'button';
+        close.setAttribute('aria-label', 'ปิด');
+        close.appendChild(icon('x'));
+        close.addEventListener('click', () => closeDetail());
+        title.append(el('span', 'ผู้ป่วย HN · เสร็จสิ้นแล้ว', 'sheet-eyebrow'), hn);
+        top.append(title, close);
+        head.append(top, el('div', undefined, 'sheet-alerts'), el('dl', undefined, 'facts'));
+        sheet.append(head, el('div', undefined, 'sheet-body'), el('div', undefined, 'sheet-foot'));
+
+        return sheet;
+    }
+
+    /**
+     * Draws the parts of a done encounter's panel that follow what the service says.
+     *
+     * @param {HTMLElement} sheet - The panel.
+     * @param {Object} done - The done encounter.
+     * @param {Object|undefined} block - What stops it being reopened, if anything.
+     * @param {number} place - The place it would have in its queue.
+     * @returns {void}
+     */
+    function fillDoneSheet(sheet: HTMLElement, done: IDoneEntry, block: { go?: string; text: string; } | undefined,
+            place: number): void {
+        const alerts = sheet.querySelector('.sheet-alerts') as HTMLElement;
+        const facts = sheet.querySelector('.facts') as HTMLElement;
+        const body = sheet.querySelector('.sheet-body') as HTMLElement;
+        const foot = sheet.querySelector('.sheet-foot') as HTMLElement;
+        const where = (stage: string) => STAGE_NAMES[stage] ?? stage;
+
+        alerts.textContent = '';
+        if (block) {
+            const alert = el('div', undefined, 'sheet-alert');
+            const words = el('span', block.text);
+
+            alert.dataset.kind = 'not-in-room';
+            alert.setAttribute('role', 'alert');
+            alert.append(icon('alert'), words);
+            if (block.go) {
+                const goTo = el('button', 'ไปที่การ์ดนั้น', 'ghost goto-card');
+                const target = block.go;
+
+                goTo.type = 'button';
+                goTo.addEventListener('click', () => {
+                    closeDetail(false);
+                    goToCard({ encounterId: target });
+                });
+                words.append(' · ', goTo);
+            }
+            alerts.appendChild(alert);
+        }
+        if (!done.inRoom) {
+            const alert = el('div', undefined, 'sheet-alert');
+
+            alert.dataset.kind = 'info';
+            alert.append(icon('info'), el('span', 'ผู้ป่วยออกจากห้องแล้ว: เปิดกลับได้ การ์ดจะขึ้นว่าไม่อยู่ในห้อง'));
+            alerts.appendChild(alert);
+        }
+        alerts.hidden = !alerts.children.length;
+
+        const rows: [ string, string, string ][] = [
+            [ 'clipboard', 'คลินิก', done.clinic ? CLINIC_NAMES[done.clinic] ?? done.clinic : '—' ],
+            [ 'clock', 'เสร็จเมื่อ', `${clockTime(done.doneAt)} (${Math.max(0, Math.floor((latestAt - Date.parse(done.doneAt)) / 60_000))} นาทีที่แล้ว)` ],
+            [ 'users', 'โดย', doneByName(done) ],
+            [ 'swap', 'ก่อนเสร็จ', done.stageBeforeName ],
+            [ 'stethoscope', 'แพทย์', done.doctor ?? '—' ]
+        ];
+
+        facts.textContent = '';
+        rows.forEach(([ iconName, label, value ]) => {
+            const box = el('div');
+            const name = el('dt');
+
+            name.append(icon(iconName), el('span', label));
+            box.append(name, el('dd', value));
+            facts.appendChild(box);
+        });
+
+        const section = createSection('stages', 'swap', 'ขั้นของผู้ป่วย');
+        const steps = el('ol', undefined, 'steps');
+        const path = done.pathwayStages.includes(done.stageBefore)
+            ? done.pathwayStages
+            : [ ...done.pathwayStages.slice(0, -1), done.stageBefore, 'done' ];
+
+        path.forEach((id, i) => {
+            const step = el('li', undefined, 'step');
+            const row = el('div', undefined, 'step-pick');
+            const mark = el('span', undefined, 'step-mark');
+            const target = id === done.stageBefore;
+            const current = id === 'done';
+            const left = target && !done.pathwayStages.includes(id);
+
+            step.dataset.stage = id;
+            step.dataset.state = current ? 'current' : 'past';
+            step.classList.toggle('target', target);
+            if (current) {
+                step.setAttribute('aria-current', 'step');
+            }
+            if (left) {
+                mark.appendChild(icon('x'));
+            } else if (current) {
+                mark.appendChild(icon('check'));
+            } else {
+                mark.textContent = String(i + 1);
+            }
+            row.append(mark, el('span', `${STAGE_NAMES[id] ?? id}${left ? ' (ไม่อยู่ใน pathway แล้ว)' : ''}`, 'step-name'));
+            if (current || target) {
+                row.appendChild(el('span', current ? 'อยู่ที่นี่' : 'จะกลับไป', 'sheet-tag'));
+            }
+            step.appendChild(row);
+            steps.appendChild(step);
+        });
+        section.append(steps, el('p', 'เปิดกลับได้ถึงเที่ยงคืน ไปที่ขั้นก่อนเสร็จเท่านั้น ถ้าจะไปขั้นอื่น ให้เปิดกลับแล้วเปลี่ยนขั้นตามปกติ', 'sheet-hint'));
+        body.textContent = '';
+        body.appendChild(section);
+
+        foot.textContent = '';
+        if (block) {
+            return;
+        }
+        if (reopenAsk) {
+            const ask = el('div', undefined, 'reopen-confirm');
+            const buttons = el('div');
+            const yes = button('ยืนยัน เปิดกลับ', 'primary reopen-yes', 'swap');
+            const no = button('ไม่', 'secondary reopen-no');
+            const clinic = done.clinic ? ` คลินิก ${CLINIC_NAMES[done.clinic] ?? done.clinic}` : '';
+
+            ask.appendChild(el('p', `เปิด HN ${done.hn} กลับไปขั้น “${where(done.stageBefore)}”${clinic} ลำดับที่ ${place}${done.inRoom ? '' : ' · ผู้ป่วยออกจากห้องแล้ว'}`));
+            yes.addEventListener('click', event => {
+                if (event.detail < 2) {
+                    reopen(done, yes);
+                }
+            });
+            no.addEventListener('click', () => {
+                reopenAsk = false;
+                drawDetail();
+                sheet.querySelector<HTMLElement>('.reopen-go')?.focus();
+            });
+            buttons.append(yes, no);
+            ask.appendChild(buttons);
+            foot.appendChild(ask);
+            if (!sheet.contains(document.activeElement)) {
+                yes.focus();
+            }
+
+            return;
+        }
+
+        const go = button(`เปิดกลับไป ${where(done.stageBefore)}`, 'stage-go primary reopen-go', 'swap');
+
+        go.addEventListener('click', () => {
+            reopenAsk = true;
+            drawDetail();
+            sheet.querySelector<HTMLElement>('.reopen-yes')?.focus();
+        });
+        foot.appendChild(go);
+    }
+
+    /**
+     * Reopens a done encounter, and picks its card out at its old place once it is back on the board.
+     *
+     * @param {Object} done - The done encounter.
+     * @param {HTMLButtonElement} trigger - The button that asked, held down until the answer.
+     * @returns {void}
+     */
+    function reopen(done: IDoneEntry, trigger: HTMLButtonElement): void {
+        trigger.disabled = true;
+        act(`/encounters/${encodeURIComponent(done.encounterId)}/reopen`, {}).then(async result => {
+            if (failed(result)) {
+                const clinic = result.body.clinic ? CLINIC_NAMES[result.body.clinic] ?? result.body.clinic : '';
+                const stage = result.body.stage ? STAGE_NAMES[result.body.stage] ?? result.body.stage : '';
+
+                say(result.status === 0 || result.status >= 500
+                    ? 'ติดต่อระบบไม่ได้ เปิดกลับไม่สำเร็จ'
+                    : `${REOPEN_REFUSALS[result.body.error ?? ''] ?? 'เปิดกลับไม่สำเร็จ'}${clinic || stage ? ` (${[ clinic, stage ].filter(Boolean).join(' ขั้น ')})` : ''}`, 'warn');
+                reopenAsk = false;
+                await refresh();
+                trigger.disabled = false;
+
+                return;
+            }
+            say(`เปิด HN ${done.hn} กลับไปขั้น “${STAGE_NAMES[result.body.stage ?? ''] ?? done.stageBeforeName}” แล้ว ลำดับที่ ${result.body.queuePosition ?? '—'}`, 'ok');
+            closeDetail(false);
+            await refresh();
+            if (CLINIC_SHOWN && done.clinic !== CLINIC_SHOWN) {
+                pickClinic('');
+            }
+
+            const card = Array.from(ticketNodes).find(([ key ]) => key.endsWith(`|${done.encounterId}`))?.[1];
+
+            if (card) {
+                spotlight(card);
+            }
+            trigger.disabled = false;
+        });
+    }
+
+    /**
+     * Takes the coordinator from an appointment's chip to the card of its encounter in the done lane, picked out for a
+     * moment.
+     *
+     * @param {string} encounterId - The done encounter.
+     * @returns {void}
+     */
+    function goToDone(encounterId: string): void {
+        closeAppointments(false);
+        showView('queue');
+        say();
+        if (latest && (doneLaneFolded || (CLINIC_SHOWN && !doneNodes.has(encounterId)))) {
+            doneLaneFolded = false;
+            if (CLINIC_SHOWN && latest.done?.find(d => d.encounterId === encounterId)?.clinic !== CLINIC_SHOWN) {
+                pickClinic('');
+            } else {
+                drawBoard(latest);
+            }
+        }
+
+        const card = doneNodes.get(encounterId);
+
+        if (!card) {
+            say('ไม่พบการ์ดในช่องเสร็จสิ้นวันนี้ อาจเปิดกลับไปแล้ว', 'warn');
+
+            return;
+        }
+        spotlight(card);
+        card.querySelector<HTMLElement>('.card-open')?.focus({ preventScroll: true });
     }
 
     /**
@@ -2344,6 +2892,7 @@
      */
     function openDetail(encounterId: string): void {
         selected = encounterId;
+        selectedDone = false;
         $('detail').hidden = false;
         setBehindDetail(true);
         drawDetail();
@@ -2364,12 +2913,17 @@
         const encounterId = selected;
 
         selected = undefined;
+        selectedDone = false;
+        reopenAsk = false;
         $('detail').hidden = true;
         $('detail').querySelector('.sheet')?.remove();
         setBehindDetail(false);
 
         let card: HTMLElement | undefined;
 
+        doneNodes.forEach(card => {
+            card.dataset.selected = 'false';
+        });
         ticketNodes.forEach((ticket, key) => {
             ticket.dataset.selected = 'false';
             if (key.endsWith(`|${encounterId}`)) {
@@ -2411,6 +2965,13 @@
         const stage = STAGES[index]?.[0];
         const entry = stage === undefined ? undefined : queues[stage]?.find(isIt);
 
+        const done = entry || !selectedDone ? undefined : latest?.done?.find(d => d.encounterId === selected);
+
+        if (done) {
+            drawDoneDetail(done);
+
+            return;
+        }
         if (!entry) {
             closeDetail();
 
@@ -2419,6 +2980,11 @@
 
         const key = `${stage}|${selected}`;
         const holder = $('detail');
+
+        // The encounter was reopened while its done panel was open: the panel is of an open encounter now.
+        if (holder.querySelector<HTMLElement>('.sheet')?.dataset.kind === 'done') {
+            holder.querySelector('.sheet')?.remove();
+        }
         const sheet = holder.querySelector<HTMLElement>('.sheet') ?? holder.appendChild(createSheet(entry));
 
         if (sheet.dataset.key !== key) {

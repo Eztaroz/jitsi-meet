@@ -824,6 +824,23 @@ describe('the state of the coordinator screen', () => {
             ]);
         });
 
+        it('sends a done appointment to its card in the done lane while it can be reopened', async () => {
+            booked = [ appointment('9000001'), appointment('9000002') ];
+            await openAndRead([ '9000001', '9000002' ]);
+
+            const first = await start('9000001', { clinic: 'gyn' });
+
+            await start('9000002', { clinic: 'gyn' });
+            await service.changeStage(first, 'done', 'coord-1');
+
+            const listed = (await list()).appointments;
+
+            assert.deepEqual(listed.map(a => [ a.hn, a.status, a.doneCard ]), [
+                [ '9000001', 'done', { encounterId: first } ],
+                [ '9000002', 'serving', undefined ]
+            ]);
+        });
+
         it('requires a signed-in coordinator', async () => {
             booked = [ appointment('9000001') ];
             await openAndRead();
