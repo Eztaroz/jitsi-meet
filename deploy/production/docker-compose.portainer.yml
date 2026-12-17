@@ -2,13 +2,25 @@
 # "Portainer and GitLab CI"). Nothing of the repository is mounted: the images carry the web build, the nginx settings
 # and the Prosody plugins (web/Dockerfile, prosody/Dockerfile, and one Dockerfile in each service); the generated
 # configuration of the docker-jitsi-meet services is in named volumes. What stays on the Docker host, under DATA_DIR:
-# the keys, the rooms file, coturn's rendered configuration and the waiting videos. Set the variables of .env.example
+# the keys, the rooms file (read once, to seed the layout: see coordinator-seed), coturn's rendered configuration and
+# the waiting videos. Set the variables of .env.example
 # in the stack's environment, plus REGISTRY_PREFIX, IMAGE_TAG and DATA_DIR.
 name: tele-meet
 
 x-jwt-auth: &jwt-auth
     ENABLE_AUTH: 1
     AUTH_TYPE: jwt
+
+# Where the coordinator service keeps its state: the coordinator and its layout seeding must read the same store.
+x-coordinator-store: &coordinator-store
+    COORDINATOR_DATA_DIR: /var/lib/coordinator
+    # The state is kept in SQLite in COORDINATOR_DATA_DIR, unless the hospital's database team has made a schema for it
+    # on its MariaDB: set COORDINATOR_MARIADB_HOST in .env and the service keeps its state there (ADR 0015).
+    COORDINATOR_MARIADB_DATABASE: ${COORDINATOR_MARIADB_DATABASE:-}
+    COORDINATOR_MARIADB_HOST: ${COORDINATOR_MARIADB_HOST:-}
+    COORDINATOR_MARIADB_PASSWORD: ${COORDINATOR_MARIADB_PASSWORD:-}
+    COORDINATOR_MARIADB_PORT: ${COORDINATOR_MARIADB_PORT:-3306}
+    COORDINATOR_MARIADB_USER: ${COORDINATOR_MARIADB_USER:-}
 
 services:
     web:
@@ -278,15 +290,37 @@ services:
         depends_on:
             - web
 
+    # Seeds the layout (the centers, clinics, stations, pathways, questionnaires and waiting videos) from the rooms file
+    # into the coordinator's database, before the coordinator starts (ADR 0029). Only the first run writes: once the
+    # database holds a layout, the command changes nothing and exits with status 3, taken here as success, so every
+    # later deploy runs it for nothing. From then on the layout is edited on the admin page; the rooms file no longer
+    # counts, and editing it changes nothing. Any other failure (a malformed file, a broken rule, an unreachable
+    # database) stops the deploy before the coordinator starts.
+    coordinator-seed:
+        image: ${REGISTRY_PREFIX}/coordinator:${IMAGE_TAG:-latest}
+        restart: 'no'
+        volumes:
+            - coordinator-data:/var/lib/coordinator
+            - ${DATA_DIR}/coordinator/rooms.json:/etc/coordinator/rooms.json:ro
+        environment:
+            <<: *coordinator-store
+            TZ: ${TZ:-Asia/Bangkok}
+        entrypoint:
+            - sh
+            - -c
+            - 'node --disable-warning=ExperimentalWarning src/seedLayoutMain.ts /etc/coordinator/rooms.json; code=$$?; [ $$code -eq 0 ] || [ $$code -eq 3 ]'
+        networks:
+            meet.jitsi:
+
     coordinator:
         image: ${REGISTRY_PREFIX}/coordinator:${IMAGE_TAG:-latest}
         restart: unless-stopped
         # On the internal network only, and no port is published: the web server proxies /coordinator/ to port 8091
-        # (ADR 0008). Never add a "ports" entry here.
+        # (ADR 0008). Never add a "ports" entry here. It reads the layout from its database, not from the rooms file,
+        # and refuses to start while COORDINATOR_ROOMS_FILE is set (ADR 0029).
         volumes:
             - coordinator-data:/var/lib/coordinator
             - ${DATA_DIR}/keys/coordinator-private/private.pem:/run/keys/private.pem:ro
-            - ${DATA_DIR}/coordinator/rooms.json:/etc/coordinator/rooms.json:ro
             # The hospital issuer's public keys, which sign the coordinators and the staff in. The same directory the
             # key server serves, so that there is one set of issuer keys.
             - ${DATA_DIR}/keys/asap:/etc/coordinator/issuer-keys:ro
@@ -301,7 +335,6 @@ services:
             COORDINATOR_AUTHMEDPSU_REDIRECT_URI: ${PUBLIC_URL}/coordinator/screen/sso/callback
             COORDINATOR_ACCEPTED_ISSUERS: ${HOSPITAL_JWT_ISSUER:-tele-med}
             COORDINATOR_COORDINATOR_MARKER: ${COORDINATOR_MARKER:-user.hospital_role=coordinator}
-            COORDINATOR_DATA_DIR: /var/lib/coordinator
             # With COORDINATOR_HIS_URL set in .env, a patient waiting with an appointment today gets their encounter by
             # itself, from the appointments script on a host allowed to read the HIS (ADR 0019, ADR 0023). Empty,
             # encounters start from the screen.
@@ -313,19 +346,12 @@ services:
             COORDINATOR_HIS_TOKEN_ISSUER: ${COORDINATOR_HIS_TOKEN_ISSUER:-telemed-coordinator}
             COORDINATOR_HIS_URL: ${COORDINATOR_HIS_URL:-}
             COORDINATOR_ISSUER_KEYS: /etc/coordinator/issuer-keys
-            # The state is kept in SQLite in COORDINATOR_DATA_DIR, unless the hospital's database team has made a schema for it
-            # on its MariaDB: set COORDINATOR_MARIADB_HOST in .env and the service keeps its state there (ADR 0015).
-            COORDINATOR_MARIADB_DATABASE: ${COORDINATOR_MARIADB_DATABASE:-}
-            COORDINATOR_MARIADB_HOST: ${COORDINATOR_MARIADB_HOST:-}
-            COORDINATOR_MARIADB_PASSWORD: ${COORDINATOR_MARIADB_PASSWORD:-}
-            COORDINATOR_MARIADB_PORT: ${COORDINATOR_MARIADB_PORT:-3306}
-            COORDINATOR_MARIADB_USER: ${COORDINATOR_MARIADB_USER:-}
+            <<: *coordinator-store
             COORDINATOR_PATIENT_MARKER: ${PATIENT_MARKER:-user.hospital_role=patient}
             COORDINATOR_PROSODY_URL: http://prosody:5280
             COORDINATOR_RECORDER_BOT_SECRET: ${RECORDER_BOT_API_SECRET}
             COORDINATOR_RECORDER_BOT_URL: http://recorder-bot:8090
             COORDINATOR_RETENTION_DAYS: ${RETENTION_DAYS:-90}
-            COORDINATOR_ROOMS_FILE: /etc/coordinator/rooms.json
             COORDINATOR_SIGNING_KEY_FILE: /run/keys/private.pem
             COORDINATOR_SIGNING_KID: ${COORDINATOR_SIGNING_KID:-coordinator/key-1}
             COORDINATOR_STAFF_MARKER: ${STAFF_MARKER:-user.hospital_role=staff}
@@ -340,9 +366,14 @@ services:
         networks:
             meet.jitsi:
         depends_on:
-            - recorder-bot
-            - video-player
-            - prosody
+            coordinator-seed:
+                condition: service_completed_successfully
+            recorder-bot:
+                condition: service_started
+            video-player:
+                condition: service_started
+            prosody:
+                condition: service_started
 
 volumes:
     coordinator-data:

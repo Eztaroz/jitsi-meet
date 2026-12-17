@@ -69,7 +69,7 @@ Needs Docker with the Compose plugin, a clone of this repository at the release 
    touch "$RECORDER_BOT_STORAGE_ROOT/.recorder-bot-storage-root"
    ```
 
-5. **The configuration**: `cp coordinator/rooms.example.json coordinator/rooms.json` and edit it for the hospital (see `coordinator/deploy/README.md`, "Settings" and "Pathways"). The coordinator service no longer reads it: it is only what the one-off seeding command moves into the service's database, and `COORDINATOR_ROOMS_FILE` must then be removed from the stack in the same deploy (`coordinator/deploy/README.md`, "The layout in the database"). Put the waiting videos in `videos/` (the `file` of each in `rooms.json` is a path under the public URL).
+5. **The configuration**: `cp coordinator/rooms.example.json coordinator/rooms.json` and edit it for the hospital (see `coordinator/deploy/README.md`, "Settings" and "Pathways"). The coordinator service no longer reads it: the stack's one-off `coordinator-seed` service moves it into the coordinator's database before the coordinator first starts, and does nothing after that (`coordinator/deploy/README.md`, "The layout in the database"). From then on the layout is edited on the coordinator's admin page, and editing this file changes nothing. Put the waiting videos in `videos/` (the `file` of each in `rooms.json` is a path under the public URL).
 
 6. **Check and start**:
 
@@ -202,6 +202,18 @@ The scripts are in `scripts/ci/`; `scripts/test/run-tests.sh` tests them against
 
 Roll back by setting `IMAGE_TAG` to a commit hash and updating the stack. The night pipeline then fails on the coordinator
 service's build, which is not that night's, until `IMAGE_TAG` is `production` again.
+
+**A change to `docker-compose.portainer.yml` does not reach a stack by itself.** The stack keeps its own copy of the
+compose file, and its webhook redeploys that copy with new images. Paste the new file into the stack's editor in the UI,
+in a night window, and update the stack there (never through the API, see above).
+
+**Upgrading a stack that still sets `COORDINATOR_ROOMS_FILE`** (one made before the layout moved into the database,
+ADR 0029): the new coordinator image refuses to start with that setting, so the night pipeline fails and rolls back until
+the stack's compose is the current one. In one night window: back up the coordinator's database (with MariaDB, its schema
+changes cannot be undone); paste the current compose file, which has no `COORDINATOR_ROOMS_FILE` and runs
+`coordinator-seed` to move `DATA_DIR/coordinator/rooms.json` into the database before the coordinator starts; set
+`IMAGE_TAG` to `production` if it is pinned to a commit; and update the stack with "re-pull images". Then make the first
+administrator (`coordinator/deploy/README.md`, "Coordinator accounts"), who gives the others their roles on the admin page.
 
 ## Deploying the workers (ADR 0017)
 
