@@ -9,7 +9,7 @@ import type { IncomingMessage } from 'node:http';
 
 import type { CoordinatorService } from './coordinatorService.ts';
 import { readJson } from './http.ts';
-import { resolvePathway } from './pathways.ts';
+import { DONE, resolvePathway } from './pathways.ts';
 import type { ICoordinatorRole } from './roles.ts';
 import { type IRoom, sameRoom, stationOfLounge } from './rooms.ts';
 import { seesUnqueued } from './screenView.ts';
@@ -24,8 +24,11 @@ export interface INotActing {
 /** What a request needs of the role. */
 export interface IActingRefusal {
 
-    /** `not_acting` for the 403; `unknown_room` for a room beyond Viewing, which is as missing as an encounter is. */
-    error: 'not_acting' | 'unknown_room';
+    /**
+     * `not_acting` for the 403; `unknown_room` for a room beyond Viewing, and `unknown_encounter` for an open encounter
+     * beyond Viewing, which is as missing as an encounter is.
+     */
+    error: 'not_acting' | 'unknown_encounter' | 'unknown_room';
     missing?: INotActing;
 }
 
@@ -116,9 +119,17 @@ export async function actingRefusal({ method, req, role, route, service, view }:
         let body;
 
         try {
-            body = await readJson(req) as { center?: unknown; clinic?: unknown; } | null;
+            body = await readJson(req) as { center?: unknown; clinic?: unknown; hn?: unknown; } | null;
         } catch {
             return undefined;
+        }
+
+        // Starting returns the patient's open encounter: one beyond Viewing is not to be revealed that way.
+        const open = typeof body?.hn === 'string'
+            ? service.state.encounters.find(e => e.hn === body.hn && e.stage !== DONE) : undefined;
+
+        if (open && !view.covers(open)) {
+            return { error: 'unknown_encounter' };
         }
 
         const resolved = resolvePathway(layout, {
