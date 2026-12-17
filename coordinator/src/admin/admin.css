@@ -91,11 +91,7 @@ button.danger-outline[disabled] { opacity: .45; }
 .refusals { background: var(--danger-soft); border-radius: var(--radius-sm); color: var(--danger); padding: .5rem .75rem; }
 .refusals ul { margin: .25rem 0 0; padding-left: 1.2rem; }
 .two-sides { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
-/* The Layout tab's sub-tabs, the pathway lanes and the stage catalog (#82). */
-.subtabs { border-bottom: 1px solid var(--line); display: flex; gap: .25rem; margin-bottom: 1rem; }
-.subtabs button { background: none; border: 1px solid transparent; border-bottom: 0; color: var(--muted); cursor: pointer; padding: .4rem .9rem; }
-.subtabs button[aria-selected='true'] { border-color: var(--line); color: inherit; font-weight: 600; }
-.subtab-off { display: none !important; }
+/* The pathway lanes and the stage catalog of the Layout tab (#82). */
 .lane { border: 1px solid var(--line); border-radius: var(--radius-sm); margin-bottom: 1rem; padding: .6rem .75rem; }
 .lane.changed { background: #fffbe6; }
 .lane.new { background: #f1faf0; }
@@ -144,3 +140,23 @@ button.danger-outline[disabled] { opacity: .45; }
 .drawer-roles label { align-items: flex-start; }
 .drawer-roles .sub { display: block; }
 @media (max-width: 760px) { .sides { grid-template-columns: 1fr; } }
+
+/* The Layout tab's sub-tabs, and its questionnaire cards and waiting video table. */
+.subtabs { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .75rem; }
+.subtabs button[aria-current='true'] { border-color: var(--accent); font-weight: 600; }
+#panel-layout [data-sub-panel] { display: none; }
+#panel-layout[data-sub='centers'] #layout-grid { display: grid; }
+#panel-layout[data-sub='stages'] #layout-stages { display: block; padding-bottom: 5rem; }
+#panel-layout[data-sub='questionnaires'] #layout-questionnaires, #panel-layout[data-sub='videos'] #layout-videos { display: block; padding-bottom: 5rem; }
+.q-card { border: 1px solid var(--line); border-radius: var(--radius-sm); margin-bottom: .75rem; padding: .75rem; }
+.q-card.new { background: #e3f5e1; }
+.q-card.removing { background: #fde4e4; }
+.q-card.removing .q-head h3 { text-decoration: line-through; }
+.q-head { align-items: end; display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: .5rem; }
+.q-head label { display: grid; font-size: .9rem; gap: .25rem; }
+.q-head .locked { color: var(--muted); font-variant-numeric: tabular-nums; }
+.q-question { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .35rem; }
+.q-question input.changed, .q-head input.changed { background: #fff3c4; }
+.q-question .q-text { flex: 2 1 16rem; }
+.q-question .q-choice { flex: 1 1 8rem; }
+.layout-parts .note { color: var(--muted); font-size: .9rem; margin: 0 0 .5rem; }

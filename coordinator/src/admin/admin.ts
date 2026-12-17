@@ -588,8 +588,11 @@
     interface ILCenter {
         clinics?: ILClinic[]; id: string; name?: string; pathway?: string; pathways?: ILPathway[]; stations: ILStation[];
     }
+    interface ILQuestion { choices: [string, string]; text: string; }
+    interface ILQuestionnaire { id: string; questions: ILQuestion[]; title: string; }
+    interface ILVideo { file: string; id: string; title: string; }
     interface ILayoutDoc {
-        centers: ILCenter[]; questionnaires?: { id: string; title: string; }[]; stages: ILStage[]; videos?: { id: string; title: string; }[];
+        centers: ILCenter[]; questionnaires?: ILQuestionnaire[]; stages: ILStage[]; videos?: ILVideo[];
     }
     interface IRemovedPart { at: string; by: string; id: string; kind: string; name?: string; scope?: string; }
     /** What is in use now: the open encounters in each stage of each pathway, and the stages roles name. */
@@ -620,7 +623,7 @@
         center: 'ศูนย์', clinic: 'คลินิก', pathway: 'เส้นทาง', questionnaire: 'แบบสอบถาม', stage: 'ขั้น', station: 'สถานี', video: 'วิดีโอ'
     };
     const FIELDS: Record<string, string> = {
-        file: 'ไฟล์', hisCodes: 'รหัส HIS', lounge: 'ห้องรอ', name: 'ชื่อ', pathway: 'เส้นทาง', stages: 'ขั้นที่ให้บริการ', title: 'ชื่อเรื่อง'
+        file: 'ไฟล์', hisCodes: 'รหัส HIS', lounge: 'ห้องรอ', name: 'ชื่อ', pathway: 'เส้นทาง', questions: 'คำถาม', stages: 'ขั้นที่ให้บริการ', title: 'ชื่อเรื่อง'
     };
     const RULES: Record<string, string> = {
         bad_id: 'id ใช้ได้เฉพาะตัวอักษร ตัวเลข จุด ขีดกลาง และขีดล่าง ยาวไม่เกิน 64 ตัว',
@@ -743,6 +746,8 @@
             ...c.pathways ? { pathways: c.pathways.filter(p => !marked.has(keyOf('pathway', c.id, p.id))) } : {},
             stations: c.stations.filter(s => !marked.has(keyOf('station', c.id, s.id)))
         }));
+        doc.questionnaires = doc.questionnaires?.filter(q => !marked.has(keyOf('questionnaire', undefined, q.id)));
+        doc.videos = doc.videos?.filter(v => !marked.has(keyOf('video', undefined, v.id)));
 
         return doc;
     }
@@ -762,6 +767,10 @@
         }
         if (field === 'stages' && Array.isArray(value)) {
             return value.map(s => stageName(typeof s === 'string' ? s : (s as { id: string; }).id)).join(', ');
+        }
+
+        if (field === 'questions' && Array.isArray(value)) {
+            return value.map((q: ILQuestion) => `${q.text} (${q.choices.join(' / ')})`).join(' | ');
         }
 
         return Array.isArray(value) ? value.join(', ') : String(value);
@@ -1126,29 +1135,6 @@
     let takenOut = new Map<string, { index: number; stage: ILPathway['stages'][number]; }[]>();
 
     /**
-     * Shows one sub-tab of the Layout tab and hides the others. A sub-tab is a button `[data-subtab]` in `#layout-subtabs`
-     * and a panel `[data-subtab-panel]` of the same name.
-     *
-     * @returns {void}
-     */
-    function wireLayoutSubtabs(): void {
-        const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('#layout-subtabs [data-subtab]'));
-        const show = (name: string) => {
-            for (const b of buttons) {
-                b.setAttribute('aria-selected', String(b.dataset.subtab === name));
-            }
-            for (const panel of Array.from(document.querySelectorAll<HTMLElement>('#panel-layout [data-subtab-panel]'))) {
-                panel.classList.toggle('subtab-off', panel.dataset.subtabPanel !== name);
-            }
-        };
-
-        for (const b of buttons) {
-            b.addEventListener('click', () => show(b.dataset.subtab ?? ''));
-        }
-        show('centers');
-    }
-
-    /**
      * Counts the open encounters in a stage of a pathway of a center, as the service read them with the layout.
      *
      * @param {string} centerId - The center.
@@ -1388,6 +1374,8 @@
      * @returns {void}
      */
     function drawLayout(): void {
+        drawParts();
+
         const nav = $('layout-centers');
 
         drawStages();
@@ -1542,6 +1530,11 @@
      * @returns {string|undefined}
      */
     function draftProblem(): string | undefined {
+        const own = partsProblem();
+
+        if (own) {
+            return own;
+        }
         for (const c of layoutDraft.centers) {
             if (marked.has(keyOf('center', undefined, c.id))) {
                 continue;
@@ -1753,7 +1746,6 @@
      * @returns {void}
      */
     function wireLayout(): void {
-        wireLayoutSubtabs();
         $('layout-reload').addEventListener('click', loadLayout);
         $('layout-discard').addEventListener('click', () => {
             if (confirm('ทิ้งร่าง? การเปลี่ยนแปลงทั้งหมดในร่างจะหายไป')) {
@@ -1779,6 +1771,244 @@
                 startDraft(theirs);
             }
         });
+    }
+
+    // ---------- The Layout tab's sub-tabs: questionnaires as cards, waiting videos as a table (same draft, same review) ----------
+
+    /**
+     * Shows one sub-tab of the Layout tab.
+     *
+     * @param {string} sub - `centers`, `questionnaires` or `videos`.
+     * @returns {void}
+     */
+    function showSub(sub: string): void {
+        $('panel-layout').dataset.sub = sub;
+        for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('#layout-subtabs button'))) {
+            button.setAttribute('aria-current', String(button.dataset.sub === sub));
+        }
+    }
+
+    /**
+     * Makes a text input bound to a value the draft holds, turning yellow when it differs from what the draft started from.
+     *
+     * @param {Object} options - Options.
+     * @param {string} options.label - What the input is for.
+     * @param {string} options.cls - Its class.
+     * @param {string} options.value - Its value now.
+     * @param {Function} options.was - What the value was when the draft started; unset for a new part.
+     * @param {Function} options.set - Takes the value as it is typed.
+     * @returns {HTMLInputElement}
+     */
+    function boundInput({ cls, label, set, value, was }: {
+        cls: string; label: string; set: (v: string) => void; value: string; was: () => string | undefined;
+    }): HTMLInputElement {
+        const input = el('input', { 'aria-label': label, class: cls, type: 'text', value });
+        const mark = () => input.classList.toggle('changed', was() !== undefined && was() !== input.value);
+
+        mark();
+        input.addEventListener('input', () => {
+            set(input.value);
+            mark();
+            drawFoot();
+        });
+
+        return input;
+    }
+
+    /**
+     * Makes the id cell of a part: the id as text once made, an input while the part is new.
+     *
+     * @param {Object} part - The draft part.
+     * @param {boolean} isNew - Whether the draft made it.
+     * @returns {HTMLElement}
+     */
+    function idField(part: { id: string; }, isNew: boolean): HTMLElement {
+        if (!isNew) {
+            return el('span', { class: 'locked', title: 'id ตายตัวเมื่อสร้างแล้ว' }, part.id);
+        }
+
+        const input = el('input', { 'aria-label': 'id', class: 'f-id', placeholder: 'a-z 0-9 -', type: 'text', value: part.id });
+
+        input.addEventListener('input', () => {
+            part.id = input.value.trim();
+            drawFoot();
+        });
+
+        return input;
+    }
+
+    /**
+     * Draws one questionnaire as a card: its id, its title and its questions with their two choices each.
+     *
+     * @param {ILQuestionnaire} q - The draft questionnaire.
+     * @returns {HTMLElement}
+     */
+    function questionnaireCard(q: ILQuestionnaire): HTMLElement {
+        const key = keyOf('questionnaire', undefined, q.id);
+        const isNew = fresh.has(q);
+        const baseQ = () => (baseParts().get(key)?.value.questions as ILQuestion[] | undefined);
+        const head = el('div', { class: 'q-head' },
+            el('label', {}, 'id', idField(q, isNew)),
+            el('label', {}, 'ชื่อแบบสอบถาม', boundInput({
+                cls: 'f-title', label: 'ชื่อแบบสอบถาม', set: v => {
+                    q.title = v;
+                }, value: q.title, was: () => baseParts().get(key)?.value.title as string | undefined
+            })),
+            removeButton(key, () => {
+                (layoutDraft.questionnaires ??= []).splice(layoutDraft.questionnaires.indexOf(q), 1);
+            }));
+        const questions = q.questions.map((question, i) => {
+            const wasQuestion = () => baseQ()?.[i];
+            const row = el('div', { class: 'q-question', 'data-index': String(i) },
+                boundInput({
+                    cls: 'q-text', label: `คำถามที่ ${i + 1}`, set: v => {
+                        question.text = v;
+                    }, value: question.text, was: () => wasQuestion()?.text
+                }),
+                ...[ 0, 1 ].map(c => boundInput({
+                    cls: `q-choice q-choice-${c}`, label: `ตัวเลือก ${c + 1} ของคำถามที่ ${i + 1}`, set: v => {
+                        question.choices[c] = v;
+                    }, value: question.choices[c] ?? '', was: () => wasQuestion()?.choices[c]
+                })));
+            const drop = el('button', { class: 'secondary remove-question', type: 'button', ...q.questions.length > 1 ? {} : { disabled: true } }, 'ลบคำถาม');
+
+            drop.addEventListener('click', () => {
+                q.questions.splice(i, 1);
+                drawLayout();
+            });
+            row.append(drop);
+
+            return row;
+        });
+        const add = el('button', { class: 'secondary add-question', type: 'button' }, '+ คำถาม');
+
+        add.addEventListener('click', () => {
+            q.questions.push({ choices: [ '', '' ], text: '' });
+            drawLayout();
+        });
+
+        return el('section', {
+            class: `q-card${isNew ? ' new' : ''}${marked.has(key) ? ' removing' : ''}`, 'data-id': q.id
+        }, head, ...questions, add);
+    }
+
+    /**
+     * Lists where a waiting video is the default, as the pathways of the draft say: a stage of a pathway of a center.
+     *
+     * @param {string} id - The video's id.
+     * @returns {string}
+     */
+    function defaultsOf(id: string): string {
+        return layoutDraft.centers.flatMap(c => (c.pathways ?? []).flatMap(p => p.stages.filter(s => s.defaultVideo === id)
+            .map(s => `${stageName(s.id)} · ${p.name ?? p.id} (${c.name ?? c.id})`))).join(', ') || '—';
+    }
+
+    /**
+     * Draws the waiting videos as a table: id, title, file path, and which stages play each by default.
+     *
+     * @returns {HTMLElement}
+     */
+    function videosTable(): HTMLElement {
+        const body = el('tbody', { id: 'layout-video-rows' });
+
+        for (const video of layoutDraft.videos ?? []) {
+            const key = keyOf('video', undefined, video.id);
+            const wasValue = (field: string) => baseParts().get(key)?.value[field] as string | undefined;
+
+            body.append(el('tr', { class: `${fresh.has(video) ? 'new' : ''}${marked.has(key) ? ' removing' : ''}`, 'data-id': video.id },
+                el('td', {}, idField(video, fresh.has(video))),
+                el('td', {}, boundInput({
+                    cls: 'f-title', label: 'ชื่อเรื่อง', set: v => {
+                        video.title = v;
+                    }, value: video.title, was: () => wasValue('title')
+                })),
+                el('td', {}, boundInput({
+                    cls: 'f-file', label: 'ไฟล์', set: v => {
+                        video.file = v;
+                    }, value: video.file, was: () => wasValue('file')
+                })),
+                el('td', { class: 'f-defaults' }, defaultsOf(video.id)),
+                el('td', {}, removeButton(key, () => {
+                    (layoutDraft.videos ??= []).splice(layoutDraft.videos.indexOf(video), 1);
+                }))));
+        }
+
+        return el('table', { class: 'lay-table' },
+            el('thead', {}, el('tr', {}, ...[ 'id', 'ชื่อเรื่อง', 'ไฟล์ (พาธใต้ที่เก็บวิดีโอ)', 'เล่นอัตโนมัติที่ขั้น', '' ].map(t => el('th', { scope: 'col' }, t)))), body);
+    }
+
+    /**
+     * Draws the questionnaires and the waiting videos from the draft.
+     *
+     * @returns {void}
+     */
+    function drawParts(): void {
+        const addQuestionnaire = el('button', { id: 'layout-add-questionnaire', type: 'button' }, '+ แบบสอบถาม');
+        const addVideo = el('button', { id: 'layout-add-video', type: 'button' }, '+ วิดีโอ');
+
+        addQuestionnaire.addEventListener('click', () => {
+            const q: ILQuestionnaire = { id: '', questions: [ { choices: [ '', '' ], text: '' } ], title: '' };
+
+            fresh.add(q);
+            (layoutDraft.questionnaires ??= []).push(q);
+            drawLayout();
+        });
+        addVideo.addEventListener('click', () => {
+            const video: ILVideo = { file: '', id: '', title: '' };
+
+            fresh.add(video);
+            (layoutDraft.videos ??= []).push(video);
+            drawLayout();
+        });
+        $('layout-questionnaires').replaceChildren(
+            el('div', { class: 'lay-section' }, el('h3', {}, 'แบบสอบถาม'), addQuestionnaire),
+            el('p', { class: 'note' }, 'แต่ละคำถามมีตัวเลือกสองข้อ แบบสอบถามใหม่ส่งให้ผู้ป่วยได้ทันทีหลังบันทึก ไม่ต้องรีสตาร์ต'),
+            ...(layoutDraft.questionnaires ?? []).map(questionnaireCard),
+            ...(layoutDraft.questionnaires?.length ? [] : [ el('p', { class: 'empty' }, 'ยังไม่มีแบบสอบถาม') ]));
+        $('layout-videos').replaceChildren(
+            el('div', { class: 'lay-section' }, el('h3', {}, 'วิดีโอรอ'), addVideo),
+            el('p', { class: 'note' }, 'หน้านี้แก้เฉพาะรายการ ไฟล์วิดีโอผู้ดูแลการติดตั้งเป็นผู้นำไปวางไว้เอง'),
+            videosTable());
+    }
+
+    /**
+     * Says what is wrong with a questionnaire or a video of the draft before the service is asked.
+     *
+     * @returns {string|undefined}
+     */
+    function partsProblem(): string | undefined {
+        const live = effective();
+
+        for (const q of live.questionnaires ?? []) {
+            if (!q.id) {
+                return 'มีแบบสอบถามใหม่ที่ยังไม่ได้ใส่ id';
+            }
+            if (!q.title.trim() || q.questions.some(x => !x.text.trim() || x.choices.some(c => !c.trim()))) {
+                return `แบบสอบถาม ${q.id} ต้องมีชื่อ และทุกคำถามต้องมีข้อความกับตัวเลือกสองข้อ`;
+            }
+        }
+        for (const v of live.videos ?? []) {
+            if (!v.id) {
+                return 'มีวิดีโอใหม่ที่ยังไม่ได้ใส่ id';
+            }
+            if (!v.title.trim() || !v.file.trim()) {
+                return `วิดีโอ ${v.id} ต้องมีชื่อเรื่องและพาธไฟล์`;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Wires the sub-tabs of the Layout tab.
+     *
+     * @returns {void}
+     */
+    function wireParts(): void {
+        showSub('centers');
+        for (const button of Array.from(document.querySelectorAll<HTMLButtonElement>('#layout-subtabs button'))) {
+            button.addEventListener('click', () => showSub(button.dataset.sub ?? 'centers'));
+        }
     }
 
     /**
@@ -2217,6 +2447,7 @@
     });
     wireAccounts();
     wireLayout();
+    wireParts();
     wireRoles();
     $('history-reload').addEventListener('click', () => loadHistory());
     $('sign-out').addEventListener('click', () => {

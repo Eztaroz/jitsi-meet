@@ -173,15 +173,19 @@
             </div>
             <p id="layout-error" class="form-error" role="alert" hidden></p>
             <p id="layout-ok" class="form-ok" role="status" hidden></p>
-            <div id="layout-subtabs" class="subtabs" role="tablist" aria-label="ส่วนของผัง">
-                <button type="button" role="tab" id="layout-subtab-centers" data-subtab="centers" aria-selected="true">ศูนย์ คลินิก สถานี และเส้นทาง</button>
-                <button type="button" role="tab" id="layout-subtab-stages" data-subtab="stages" aria-selected="false">ขั้น</button>
-            </div>
-            <div id="layout-grid" class="layout-grid" data-subtab-panel="centers" hidden>
+            <nav id="layout-subtabs" class="subtabs" aria-label="ส่วนของผัง">
+                <button type="button" data-sub="centers" aria-current="true">ศูนย์ คลินิก สถานี และเส้นทาง</button>
+                <button type="button" data-sub="stages" aria-current="false">ขั้น</button>
+                <button type="button" data-sub="questionnaires" aria-current="false">แบบสอบถาม</button>
+                <button type="button" data-sub="videos" aria-current="false">วิดีโอรอ</button>
+            </nav>
+            <div id="layout-grid" class="layout-grid" data-sub-panel="centers" hidden>
                 <nav id="layout-centers" aria-label="ศูนย์"></nav>
                 <div id="layout-center"></div>
             </div>
-            <div id="layout-stages" class="subtab-panel subtab-off" data-subtab-panel="stages" hidden></div>
+            <div id="layout-stages" class="layout-parts" data-sub-panel="stages"></div>
+            <div id="layout-questionnaires" class="layout-parts" data-sub-panel="questionnaires"></div>
+            <div id="layout-videos" class="layout-parts" data-sub-panel="videos"></div>
             <div id="layout-foot" class="draftbar" hidden>
                 <span id="layout-count"></span>
                 <span id="layout-version" class="muted"></span>
