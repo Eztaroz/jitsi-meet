@@ -341,8 +341,14 @@ export class CoordinatorService {
         this._opts = opts;
         // The layout is the database's, read when the service starts: on a standby's taking over, that is now (ADR 0029).
         this._layout = buildLayout(layoutOfStored(opts.store.layout()));
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const service = this;
+
         this._telemed = new TelemedReader({
-            clinics: this._clinics(),
+            // Read at each use: a layout swapped in while the service runs may add or change clinics.
+            get clinics() {
+                return service._clinics();
+            },
             source: opts.dayAppointments,
             store: opts.store,
             timeZone: opts.timeZone

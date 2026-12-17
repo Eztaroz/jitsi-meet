@@ -12,7 +12,13 @@ import { type IAccountSnapshot, type IAuditEntry, accountEntry } from './audit.t
 import { HttpError, readJson, send } from './http.ts';
 import { SignInError } from './screenAuth.ts';
 import { isSessionToken, verifySession } from './screenSession.ts';
+import type { CoordinatorService } from './coordinatorService.ts';
+import { type ILayoutUsage, parseDraft, planSave } from './layoutSave.ts';
+import { type IStoredLayout, layoutOfStored } from './layoutStorage.ts';
 import type { ICoordinatorAccount, IStore } from './store.ts';
+
+/** How large a draft of the layout may be, in bytes. */
+const MAX_LAYOUT_BYTES = 2 * 1024 * 1024;
 
 /** The files of the admin page, read once. */
 const ADMIN_FILES: Record<string, { body: Buffer; type: string; }> = {};
@@ -44,7 +50,31 @@ const STAFF_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 
 /** The store's part the admin API uses. */
 type AdminStore = Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'audit' | 'coordinatorAccount' | 'coordinatorAccounts'
-    | 'removeCoordinatorAccount' | 'setCoordinatorAdministrator'>;
+    | 'coordinatorRoles' | 'layout' | 'removeCoordinatorAccount' | 'saveLayout' | 'setCoordinatorAdministrator'>;
+
+/** The service's part the layout routes use: what is in use, and the layout it holds. */
+export type AdminService = Pick<CoordinatorService, 'playingVideos' | 'replaceLayout' | 'rooms' | 'state'>;
+
+/**
+ * Reads the layout the database holds the way the Layout tab wants it.
+ *
+ * @param {IStoredLayout} stored - What the database holds.
+ * @returns {Object}
+ */
+function layoutBody(stored: IStoredLayout) {
+    return {
+        layout: layoutOfStored(stored),
+        removed: stored.parts.filter(p => p.removed).map(p => ({
+            at: p.removed?.at.toISOString(),
+            by: p.removed?.by,
+            id: p.id,
+            kind: p.kind,
+            ...p.name === undefined ? {} : { name: p.name },
+            ...p.scope ? { scope: p.scope } : {}
+        })),
+        version: stored.version
+    };
+}
 
 /**
  * What the audit log keeps of an account.
@@ -80,10 +110,13 @@ function historyEntry(entry: IAuditEntry) {
  * @param {Object} options.sso - How coordinators sign in through AuthMedPSU: the accounts and the session key. Without
  * it there is no admin page.
  * @param {Function} [options.now] - The clock; tests bring their own.
+ * @param {Object} [options.service] - The coordinator service, whose layout the Layout tab edits. Without it there are no
+ * layout routes.
  * @returns {Function}
  */
-export function createAdminRoutes({ now = () => new Date(), sso }: {
+export function createAdminRoutes({ now = () => new Date(), service, sso }: {
     now?: () => Date;
+    service?: AdminService;
     sso?: { accounts: AdminStore; sessionKey: Buffer | string; };
 }) {
     /**
@@ -96,6 +129,74 @@ export function createAdminRoutes({ now = () => new Date(), sso }: {
         const administrators = sso?.accounts.coordinatorAccounts().filter(a => a.administrator) ?? [];
 
         return administrators.length === 1 && administrators[0]?.staffId === staffId;
+    }
+
+    /** Saves of the layout, one after the other: each reads the layout it replaces when its turn comes. */
+    let saving: Promise<unknown> = Promise.resolve();
+
+    /**
+     * Saves a draft of the layout: refused when it was read from an older version, when it breaks a rule, or when it
+     * removes a part that is in use; otherwise written, swapped into the running service and audited.
+     *
+     * @param {AdminStore} accounts - The store.
+     * @param {AdminService} running - The service.
+     * @param {unknown} body - What was sent.
+     * @param {string} issuer - The administrator.
+     * @param {ServerResponse} res - The response.
+     * @returns {Promise<void>}
+     */
+    async function saveLayout(accounts: AdminStore, running: AdminService, body: unknown, issuer: string, res: ServerResponse) {
+        const asked = body as { layout?: unknown; version?: unknown; } | null;
+
+        if (!Number.isInteger(asked?.version)) {
+            throw new HttpError(400, 'version must be the number the layout was read at');
+        }
+
+        const draft = parseDraft(asked?.layout);
+
+        if ('reason' in draft) {
+            send(res, 400, { error: 'malformed_layout', reason: draft.reason });
+
+            return;
+        }
+
+        const stored = accounts.layout();
+
+        if (stored.version !== asked?.version) {
+            send(res, 409, { error: 'stale_version', ...layoutBody(stored) });
+
+            return;
+        }
+
+        const usage: ILayoutUsage = {
+            encounters: running.state.encounters,
+            playing: running.playingVideos(),
+            roles: accounts.coordinatorRoles(),
+            rooms: () => running.rooms()
+        };
+        let plan;
+
+        try {
+            plan = await planSave({ at: now(), draft, issuer, stored, usage });
+        } catch {
+            send(res, 503, { error: 'rooms_unavailable' });
+
+            return;
+        }
+        if ('refusals' in plan) {
+            send(res, 422, { error: 'layout_refused', refusals: plan.refusals });
+
+            return;
+        }
+        // The version read above is still the database's: nothing awaits between the check and the write.
+        if (accounts.layout().version !== stored.version) {
+            send(res, 409, { error: 'stale_version', ...layoutBody(accounts.layout()) });
+
+            return;
+        }
+        accounts.saveLayout(plan.stored, plan.audit);
+        running.replaceLayout(plan.layout);
+        send(res, 200, layoutBody(accounts.layout()));
     }
 
     /**
@@ -178,6 +279,22 @@ export function createAdminRoutes({ now = () => new Date(), sso }: {
         }
 
         const accounts = sso.accounts;
+
+        if (route === '/layout' && service && req.method === 'GET') {
+            send(res, 200, layoutBody(accounts.layout()));
+
+            return;
+        }
+        if (route === '/layout' && service && req.method === 'PUT') {
+            const body = await readJson(req, MAX_LAYOUT_BYTES);
+            const turn = saving.then(() => saveLayout(accounts, service, body, administrator.id, res));
+
+            saving = turn.catch(() => undefined);
+            await turn;
+
+            return;
+        }
+
         const accountRoute = /^\/accounts\/([^/]+)$/u.exec(route);
         const target = accountRoute ? decodeURIComponent(accountRoute[1] ?? '') : '';
 

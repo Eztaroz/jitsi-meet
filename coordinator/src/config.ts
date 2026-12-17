@@ -487,7 +487,7 @@ export function loadWorkers(file: string | undefined): { recorderBots?: IWorkerC
  * @param {Function} fail - Makes the error to throw.
  * @returns {IVideo[]|undefined}
  */
-function loadVideos(raw: unknown, fail: (why: string) => Error): IVideo[] | undefined {
+export function loadVideos(raw: unknown, fail: (why: string) => Error): IVideo[] | undefined {
     if (raw === undefined) {
         return undefined;
     }

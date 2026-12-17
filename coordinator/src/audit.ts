@@ -16,6 +16,12 @@ export interface IAccountSnapshot {
     name?: string;
 }
 
+/** What the audit log keeps of a part of the layout, before and after a change: its name and what else it holds. */
+export interface ILayoutPartSnapshot {
+    data: unknown;
+    name?: string;
+}
+
 /** The issuer of the changes the accounts command line makes. */
 export const COMMAND_LINE = 'command-line';
 
@@ -25,13 +31,14 @@ export interface IAuditEntry {
      * For a video entry, what was asked: `play`, `stop` or `choose` (the video of a stage). For an NHSO bypass day,
      * `declare` or `cancel` (ADR 0020).
      */
-    action?: 'add' | 'admin' | 'cancel' | 'choose' | 'declare' | 'play' | 'remove' | 'seed' | 'stop' | 'switch' | 'unadmin';
+    action?: 'add' | 'admin' | 'cancel' | 'change' | 'choose' | 'declare' | 'play' | 'remove' | 'seed' | 'stop' | 'switch'
+        | 'unadmin';
 
-    /** For a change of an account, what it was afterwards; null when it no longer exists. */
-    after?: IAccountSnapshot | null;
+    /** For a change of an account or of a part of the layout, what it was afterwards; null when it no longer exists. */
+    after?: IAccountSnapshot | ILayoutPartSnapshot | null;
 
-    /** For a change of an account, what it was before; null when it did not exist. */
-    before?: IAccountSnapshot | null;
+    /** For a change of an account or of a part of the layout, what it was before; null when it did not exist. */
+    before?: IAccountSnapshot | ILayoutPartSnapshot | null;
     at: Date;
 
     /** How many surveys, or encounters of bypass days, an export held. */
@@ -84,7 +91,7 @@ export interface IAuditEntry {
     /** For a video choice, the stage it is for. */
     stage?: string;
 
-    /** For a change of an account, its staff id. */
+    /** For a change of an account, its staff id; for a change of the layout, the part, as `<kind>:<id>` or `<kind>:<center>/<id>`. */
     target?: string;
     to?: Stage;
 
@@ -335,4 +342,23 @@ export function roleEntry({ at, issuer, previousRole, role }: {
         ...previousRole === undefined ? {} : { previousRole },
         role
     };
+}
+
+/**
+ * The entry of one change an administrator saved in the layout: a part added, changed or removed, with what it was before
+ * and after (ADR 0029).
+ *
+ * @param {Object} options - Options.
+ * @returns {IAuditEntry}
+ */
+export function layoutChangeEntry({ action, after, at, before, issuer, target, version }: {
+    action: 'add' | 'change' | 'remove';
+    after: ILayoutPartSnapshot | null;
+    at: Date;
+    before: ILayoutPartSnapshot | null;
+    issuer: string;
+    target: string;
+    version: number;
+}): IAuditEntry {
+    return { action, after, at, before, issuer, kind: 'layout', outcome: 'ok', target, version };
 }

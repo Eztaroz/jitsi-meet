@@ -483,6 +483,925 @@
         });
     }
 
+    // ---------- The Layout tab (ADR 0029): a center at a time, every edit into a draft saved at once after a review ----------
+
+    interface ILStage { id: string; name: string; }
+    interface ILClinic { hisCodes?: string[]; id: string; name?: string; pathway?: string; }
+    interface ILStation { id: string; lounge: string; name?: string; stages: string[]; }
+    interface ILPathway { id: string; name?: string; stages: { defaultVideo?: string; id: string; }[]; }
+    interface ILCenter {
+        clinics?: ILClinic[]; id: string; name?: string; pathway?: string; pathways?: ILPathway[]; stations: ILStation[];
+    }
+    interface ILayoutDoc {
+        centers: ILCenter[]; questionnaires?: { id: string; title: string; }[]; stages: ILStage[]; videos?: { id: string; title: string; }[];
+    }
+    interface IRemovedPart { at: string; by: string; id: string; kind: string; name?: string; scope?: string; }
+    interface ILayoutRead { layout: ILayoutDoc; removed: IRemovedPart[]; version: number; }
+
+    /** A part of the layout as a diff sees it. */
+    interface IPartView { kind: string; label: string; value: Record<string, unknown>; }
+
+    /** One difference between two layouts. */
+    interface IDiff {
+        after?: Record<string, unknown>; before?: Record<string, unknown>; fields: string[]; key: string; kind: string; label: string;
+        op: 'add' | 'change' | 'remove';
+    }
+
+    interface IRefusal {
+        code: 'in_use' | 'rule';
+        part?: { id: string; kind: string; name?: string; scope?: string; };
+        reason: string;
+        rule?: string;
+        users?: { count?: number; kind: string; names?: string[]; stage?: string; }[];
+    }
+
+    const KINDS: Record<string, string> = {
+        center: 'ศูนย์', clinic: 'คลินิก', pathway: 'เส้นทาง', questionnaire: 'แบบสอบถาม', stage: 'ขั้น', station: 'สถานี', video: 'วิดีโอ'
+    };
+    const FIELDS: Record<string, string> = {
+        file: 'ไฟล์', hisCodes: 'รหัส HIS', lounge: 'ห้องรอ', name: 'ชื่อ', pathway: 'เส้นทาง', stages: 'ขั้นที่ให้บริการ', title: 'ชื่อเรื่อง'
+    };
+    const RULES: Record<string, string> = {
+        bad_id: 'id ใช้ได้เฉพาะตัวอักษร ตัวเลข จุด ขีดกลาง และขีดล่าง ยาวไม่เกิน 64 ตัว',
+        default_pathway_kept: 'ศูนย์ต้องมีเส้นทาง default เสมอ',
+        duplicate_hiscode: 'รหัส HIS หนึ่งรหัสอยู่ในคลินิกเดียวเท่านั้น',
+        duplicate_lounge: 'ห้องรอของสถานีซ้ำกัน',
+        duplicate_station: 'id ของสถานีซ้ำกัน',
+        hiscode_format: 'รหัส HIS ต้องเป็นตัวอักษรหรือตัวเลข 1 ถึง 3 ตัว และมีได้ไม่เกิน 50 รหัสต่อคลินิก',
+        id_reused: 'id นี้เคยเป็นของส่วนที่ถูกลบไปแล้ว ใช้ซ้ำไม่ได้',
+        lounge_fixed: 'ห้องรอของสถานีที่สร้างแล้วเปลี่ยนไม่ได้',
+        pathway_must_end_with_done: 'เส้นทางต้องจบที่ขั้น done',
+        pathway_must_start_with_waiting: 'เส้นทางต้องเริ่มที่ขั้น waiting',
+        station_stages: 'สถานีให้บริการขั้นที่ไม่มีในเส้นทางใดของศูนย์ (ขั้น examination ต้องให้บริการเดี่ยว)',
+        unknown_pathway: 'ศูนย์หรือคลินิกใช้เส้นทางที่ไม่มีในศูนย์'
+    };
+
+    let layoutRead: ILayoutRead | undefined;
+    let layoutBase: ILayoutDoc = { centers: [], stages: [] };
+    let layoutDraft: ILayoutDoc = { centers: [], stages: [] };
+    let marked = new Set<string>();
+    let selectedCenter: string | undefined;
+    let fresh = new WeakSet<object>();
+    let saving = false;
+    let pendingTheirs: ILayoutRead | undefined;
+
+    const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+    const keyOf = (kind: string, scope: string | undefined, id: string) => `${kind}:${scope ? `${scope}/` : ''}${id}`;
+    const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+    /**
+     * Lists the parts of a layout.
+     *
+     * @param {ILayoutDoc} doc - The layout.
+     * @returns {Map<string, IPartView>} By key.
+     */
+    function partsOf(doc: ILayoutDoc): Map<string, IPartView> {
+        const parts = new Map<string, IPartView>();
+        const put = (kind: string, scope: string | undefined, part: object & { id: string; }, label: string) => {
+            const { id, ...value } = part as Record<string, unknown> & { id: string; };
+
+            parts.set(keyOf(kind, scope, id), { kind, label, value });
+        };
+        const labelOf = (p: { id: string; name?: string; title?: string; }) => p.name ?? p.title ?? p.id;
+
+        for (const s of doc.stages) {
+            put('stage', undefined, s, labelOf(s));
+        }
+        for (const c of doc.centers) {
+            const { clinics, pathways, stations, ...own } = c;
+
+            put('center', undefined, own, labelOf(c));
+            for (const k of clinics ?? []) {
+                put('clinic', c.id, k, `${labelOf(k)} (${labelOf(c)})`);
+            }
+            for (const p of pathways ?? []) {
+                put('pathway', c.id, p, `${labelOf(p)} (${labelOf(c)})`);
+            }
+            for (const s of stations) {
+                put('station', c.id, s, `${labelOf(s)} (${labelOf(c)})`);
+            }
+        }
+        for (const q of doc.questionnaires ?? []) {
+            put('questionnaire', undefined, q, labelOf(q));
+        }
+        for (const v of doc.videos ?? []) {
+            put('video', undefined, v, labelOf(v));
+        }
+
+        return parts;
+    }
+
+    /**
+     * Lists what differs between two layouts, part by part.
+     *
+     * @param {ILayoutDoc} a - The layout before.
+     * @param {ILayoutDoc} b - The layout after.
+     * @returns {IDiff[]}
+     */
+    function diffList(a: ILayoutDoc, b: ILayoutDoc): IDiff[] {
+        const was = partsOf(a);
+        const will = partsOf(b);
+        const out: IDiff[] = [];
+
+        for (const [ key, part ] of will) {
+            const old = was.get(key);
+
+            if (!old) {
+                out.push({ after: part.value, fields: [], key, kind: part.kind, label: part.label, op: 'add' });
+                continue;
+            }
+
+            const fields = [ ...new Set([ ...Object.keys(old.value), ...Object.keys(part.value) ]) ]
+                .filter(f => !sameValue(old.value[f], part.value[f]));
+
+            if (fields.length) {
+                out.push({ after: part.value, before: old.value, fields, key, kind: part.kind, label: old.label, op: 'change' });
+            }
+        }
+        for (const [ key, part ] of was) {
+            if (!will.has(key)) {
+                out.push({ before: part.value, fields: [], key, kind: part.kind, label: part.label, op: 'remove' });
+            }
+        }
+
+        return out;
+    }
+
+    /**
+     * The draft as it would be saved: without the parts marked to remove, and without a removed center's parts.
+     *
+     * @returns {ILayoutDoc}
+     */
+    function effective(): ILayoutDoc {
+        const doc = clone(layoutDraft);
+
+        doc.centers = doc.centers.filter(c => !marked.has(keyOf('center', undefined, c.id))).map(c => ({
+            ...c,
+            ...c.clinics ? { clinics: c.clinics.filter(k => !marked.has(keyOf('clinic', c.id, k.id))) } : {},
+            stations: c.stations.filter(s => !marked.has(keyOf('station', c.id, s.id)))
+        }));
+
+        return doc;
+    }
+
+    const stageName = (id: string, doc: ILayoutDoc = layoutDraft) => doc.stages.find(s => s.id === id)?.name ?? id;
+
+    /**
+     * Says a value of a part in a few words.
+     *
+     * @param {string} field - Its field.
+     * @param {unknown} value - The value.
+     * @returns {string}
+     */
+    function sayValue(field: string, value: unknown): string {
+        if (value === undefined || value === null || value === '') {
+            return '—';
+        }
+        if (field === 'stages' && Array.isArray(value)) {
+            return value.map(s => stageName(typeof s === 'string' ? s : (s as { id: string; }).id)).join(', ');
+        }
+
+        return Array.isArray(value) ? value.join(', ') : String(value);
+    }
+
+    /**
+     * Says a difference in words.
+     *
+     * @param {IDiff} diff - The difference.
+     * @returns {string}
+     */
+    function describeDiff(diff: IDiff): string {
+        const kind = KINDS[diff.kind] ?? diff.kind;
+
+        if (diff.op === 'add') {
+            return `เพิ่ม${kind} ${diff.label}`;
+        }
+        if (diff.op === 'remove') {
+            return `ลบ${kind} ${diff.label}`;
+        }
+
+        return `${kind} ${diff.label}: ${diff.fields.map(f => `${FIELDS[f] ?? f} ${sayValue(f, diff.before?.[f])} → ${sayValue(f, diff.after?.[f])}`).join(' · ')}`;
+    }
+
+    /**
+     * Says in words what uses a part.
+     *
+     * @param {Object} user - What uses it.
+     * @returns {string}
+     */
+    function describeUser(user: NonNullable<IRefusal['users']>[number]): string {
+        const names = (user.names ?? []).join(', ');
+
+        switch (user.kind) {
+        case 'encounters':
+            return `มี ${user.count ?? 0} การพบที่ยังเปิดอยู่${user.stage ? `ในขั้น ${stageName(user.stage)}` : ''}`;
+        case 'roles':
+            return `บทบาทที่ระบุไว้: ${names}`;
+        case 'staff':
+            return `มีเจ้าหน้าที่ ${user.count ?? 0} คนอยู่ที่สถานีนี้ (ในห้องรอ หรือในห้องผู้ป่วยแทนสถานี)`;
+        case 'pathways':
+            return `เส้นทางที่ยังมีขั้นนี้: ${names}`;
+        case 'video_playing':
+            return `กำลังเล่นอยู่ ${user.count ?? 0} ห้อง`;
+        case 'default_video':
+            return `เป็นวิดีโอเริ่มต้นของเส้นทาง: ${names}`;
+        case 'questionnaires_sent':
+            return `ส่งแล้วยังไม่มีคำตอบ ${user.count ?? 0} ราย`;
+        default:
+            return user.kind;
+        }
+    }
+
+    /**
+     * Says in words why a save was refused, naming the part.
+     *
+     * @param {IRefusal} refusal - The refusal.
+     * @returns {string}
+     */
+    function describeRefusal(refusal: IRefusal): string {
+        const part = refusal.part ? `${KINDS[refusal.part.kind] ?? refusal.part.kind} ${refusal.part.name ?? refusal.part.id}` : '';
+
+        if (refusal.code === 'in_use') {
+            return `ลบ${part} ไม่ได้ เพราะ${(refusal.users ?? []).map(describeUser).join(' และ ')}`;
+        }
+
+        return `${part ? `${part}: ` : ''}${RULES[refusal.rule ?? ''] ?? refusal.reason}`;
+    }
+
+    /**
+     * Makes an element.
+     *
+     * @param {string} tag - Its tag.
+     * @param {Object} [attrs] - Its attributes and properties.
+     * @param {...(Node|string)} children - Its content.
+     * @returns {HTMLElement}
+     */
+    function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean> = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
+        const node = document.createElement(tag);
+
+        for (const [ k, v ] of Object.entries(attrs)) {
+            if (typeof v === 'boolean') {
+                (node as unknown as Record<string, unknown>)[k] = v;
+            } else if (k === 'class') {
+                node.className = v;
+            } else {
+                node.setAttribute(k, v);
+            }
+        }
+        node.append(...children);
+
+        return node;
+    }
+
+    const centerOf = (id: string | undefined) => layoutDraft.centers.find(c => c.id === id);
+    const baseParts = () => partsOf(layoutBase);
+
+    /**
+     * Tells whether a field of a part differs from what the draft started from.
+     *
+     * @param {string} key - The part's key.
+     * @param {string} field - The field.
+     * @param {unknown} value - Its value now.
+     * @returns {boolean}
+     */
+    function changedField(key: string, field: string, value: unknown): boolean {
+        const was = baseParts().get(key);
+
+        return Boolean(was) && !sameValue(was?.value[field], value);
+    }
+
+    /**
+     * Counts what the draft changes, and shows it in the foot bar.
+     *
+     * @returns {void}
+     */
+    function drawFoot(): void {
+        const n = diffList(layoutBase, effective()).length;
+
+        $('layout-count').textContent = n ? `ร่างมี ${n} การเปลี่ยนแปลง` : 'ยังไม่มีการเปลี่ยนแปลง';
+        $('layout-version').textContent = `ผังฉบับที่ ${layoutRead?.version ?? 0}`;
+        $('layout-foot').classList.toggle('dirty', n > 0);
+        $<HTMLButtonElement>('layout-discard').disabled = n === 0;
+        $<HTMLButtonElement>('layout-review-open').disabled = n === 0;
+    }
+
+    /**
+     * Makes a text input bound to a field of a draft part; changed cells turn yellow as they are typed.
+     *
+     * @param {Object} part - The draft part.
+     * @param {string} field - The field.
+     * @param {string} key - The part's key, to compare with what the draft started from.
+     * @param {string} [label] - What the input is for.
+     * @returns {HTMLInputElement}
+     */
+    function textInput(part: Record<string, unknown>, field: string, key: string, label = ''): HTMLInputElement {
+        const input = el('input', { 'aria-label': label, class: `f-${field}`, type: 'text', value: String(part[field] ?? '') });
+
+        input.classList.toggle('changed', changedField(key, field, part[field]));
+        input.addEventListener('input', () => {
+            if (input.value) {
+                part[field] = input.value;
+            } else {
+                delete part[field];
+            }
+            input.classList.toggle('changed', changedField(key, field, part[field]));
+            drawFoot();
+        });
+
+        return input;
+    }
+
+    /**
+     * Makes a select of the pathways of a center, bound to a field of a draft part.
+     *
+     * @param {ILCenter} center - The center.
+     * @param {Object} part - The draft part.
+     * @param {string} key - The part's key.
+     * @returns {HTMLSelectElement}
+     */
+    function pathwaySelect(center: ILCenter, part: { pathway?: string; }, key: string): HTMLSelectElement {
+        const select = el('select', { 'aria-label': 'เส้นทาง', class: 'f-pathway' });
+
+        select.append(el('option', { value: '' }, 'เส้นทางปกติของศูนย์'));
+        for (const p of center.pathways ?? []) {
+            select.append(el('option', { value: p.id, ...p.id === part.pathway ? { selected: true } : {} }, p.name ?? p.id));
+        }
+        select.classList.toggle('changed', changedField(key, 'pathway', part.pathway));
+        select.addEventListener('change', () => {
+            if (select.value) {
+                part.pathway = select.value;
+            } else {
+                delete part.pathway;
+            }
+            select.classList.toggle('changed', changedField(key, 'pathway', part.pathway));
+            drawFoot();
+        });
+
+        return select;
+    }
+
+    /**
+     * Marks a part to remove, or drops it from the draft when it is new; or puts it back.
+     *
+     * @param {string} key - The part's key.
+     * @param {Function} drop - Takes a new part out of the draft.
+     * @returns {void}
+     */
+    function toggleRemoval(key: string, drop: () => void): void {
+        if (marked.has(key)) {
+            marked.delete(key);
+        } else if (baseParts().has(key)) {
+            marked.add(key);
+        } else {
+            drop();
+        }
+        drawLayout();
+    }
+
+    /**
+     * Makes the remove or put back button of a row.
+     *
+     * @param {string} key - The part's key.
+     * @param {Function} drop - Takes a new part out of the draft.
+     * @returns {HTMLButtonElement}
+     */
+    function removeButton(key: string, drop: () => void): HTMLButtonElement {
+        const button = el('button', { class: 'secondary remove', type: 'button' }, marked.has(key) ? 'ยกเลิกการลบ' : 'ลบ');
+
+        button.addEventListener('click', () => toggleRemoval(key, drop));
+
+        return button;
+    }
+
+    /**
+     * Draws the clinics of a center as a table.
+     *
+     * @param {ILCenter} center - The center.
+     * @returns {HTMLElement}
+     */
+    function clinicsTable(center: ILCenter): HTMLElement {
+        const body = el('tbody', { id: 'layout-clinics' });
+        const list = center.clinics ??= [];
+
+        for (const clinic of list) {
+            const key = keyOf('clinic', center.id, clinic.id);
+            const isNew = fresh.has(clinic);
+            const idCell = el('td', {}, isNew ? '' : el('span', { class: 'locked', title: 'id ตายตัวเมื่อสร้างแล้ว' }, clinic.id));
+            const codes = el('input', { 'aria-label': 'รหัส HIS', class: 'f-hisCodes', type: 'text', value: (clinic.hisCodes ?? []).join(', ') });
+
+            if (isNew) {
+                const input = el('input', { 'aria-label': 'id', class: 'f-id', placeholder: 'a-z 0-9 -', type: 'text', value: clinic.id });
+
+                input.addEventListener('input', () => {
+                    clinic.id = input.value.trim();
+                    drawFoot();
+                });
+                idCell.append(input);
+            }
+            codes.classList.toggle('changed', changedField(key, 'hisCodes', clinic.hisCodes));
+            codes.addEventListener('input', () => {
+                const parts = codes.value.split(/[,\s]+/u).filter(Boolean);
+
+                if (parts.length) {
+                    clinic.hisCodes = parts;
+                } else {
+                    delete clinic.hisCodes;
+                }
+                codes.classList.toggle('changed', changedField(key, 'hisCodes', clinic.hisCodes));
+                drawFoot();
+            });
+
+            body.append(el('tr', { class: `${isNew ? 'new' : ''}${marked.has(key) ? ' removing' : ''}`, 'data-id': clinic.id },
+                idCell,
+                el('td', {}, textInput(clinic as unknown as Record<string, unknown>, 'name', key, 'ชื่อ')),
+                el('td', {}, codes),
+                el('td', {}, pathwaySelect(center, clinic, key)),
+                el('td', {}, removeButton(key, () => {
+                    list.splice(list.indexOf(clinic), 1);
+                }))));
+        }
+
+        return el('table', { class: 'lay-table' },
+            el('thead', {}, el('tr', {}, ...[ 'id', 'ชื่อ', 'รหัส HIS (คั่นด้วยจุลภาค)', 'เส้นทาง', '' ].map(t => el('th', { scope: 'col' }, t)))), body);
+    }
+
+    /**
+     * Lists the stages a station of a center may serve: those of its pathways other than `waiting` and `done`.
+     *
+     * @param {ILCenter} center - The center.
+     * @returns {string[]}
+     */
+    function servableStages(center: ILCenter): string[] {
+        return [ ...new Set((center.pathways ?? []).flatMap(p => p.stages.map(s => s.id))) ].filter(s => s !== 'waiting' && s !== 'done');
+    }
+
+    /**
+     * Draws the stations of a center as a table.
+     *
+     * @param {ILCenter} center - The center.
+     * @returns {HTMLElement}
+     */
+    function stationsTable(center: ILCenter): HTMLElement {
+        const body = el('tbody', { id: 'layout-stations' });
+
+        for (const station of center.stations) {
+            const key = keyOf('station', center.id, station.id);
+            const isNew = fresh.has(station);
+            const idCell = el('td', {}, isNew ? '' : el('span', { class: 'locked', title: 'id ตายตัวเมื่อสร้างแล้ว' }, station.id));
+            const picks = el('div', { class: 'stage-pick' });
+            const loungeCell = el('td', {}, el('span', { class: 'locked', title: 'ห้องรอตายตัวเมื่อสร้างแล้ว' }, station.lounge));
+
+            if (isNew) {
+                const input = el('input', { 'aria-label': 'id', class: 'f-id', placeholder: 'a-z 0-9 -', type: 'text', value: station.id });
+
+                input.addEventListener('input', () => {
+                    station.id = input.value.trim();
+                    station.lounge = station.id ? `lounge-${station.id}` : '';
+                    loungeCell.textContent = station.lounge;
+                    drawFoot();
+                });
+                idCell.append(input);
+            }
+            for (const stage of servableStages(center)) {
+                const box = el('input', { type: 'checkbox', value: stage, ...station.stages.includes(stage) ? { checked: true } : {} });
+
+                box.addEventListener('change', () => {
+                    station.stages = servableStages(center).filter(s => s === stage ? box.checked : station.stages.includes(s));
+                    picks.classList.toggle('changed', changedField(key, 'stages', station.stages));
+                    drawFoot();
+                });
+                picks.append(el('label', {}, box, stageName(stage)));
+            }
+            picks.classList.toggle('changed', changedField(key, 'stages', station.stages));
+
+            body.append(el('tr', { class: `${isNew ? 'new' : ''}${marked.has(key) ? ' removing' : ''}`, 'data-id': station.id },
+                idCell,
+                el('td', {}, textInput(station as unknown as Record<string, unknown>, 'name', key, 'ชื่อ')),
+                loungeCell,
+                el('td', {}, picks),
+                el('td', {}, removeButton(key, () => {
+                    center.stations.splice(center.stations.indexOf(station), 1);
+                }))));
+        }
+
+        return el('table', { class: 'lay-table' },
+            el('thead', {}, el('tr', {}, ...[ 'id', 'ชื่อ', 'ห้องรอ', 'ขั้นที่ให้บริการ', '' ].map(t => el('th', { scope: 'col' }, t)))), body);
+    }
+
+    /**
+     * Lists the parts removed earlier of a center, folded, struck through, with when and by whom.
+     *
+     * @param {string|undefined} centerId - The center; none for the removed centers.
+     * @returns {HTMLElement|string}
+     */
+    function removedList(centerId: string | undefined): HTMLElement | string {
+        const items = (layoutRead?.removed ?? []).filter(r => centerId === undefined ? r.kind === 'center' : r.scope === centerId);
+
+        if (!items.length) {
+            return '';
+        }
+
+        const rows = items.map(r => el('tr', { class: 'gone' },
+            el('td', {}, KINDS[r.kind] ?? r.kind), el('td', {}, r.id), el('td', {}, r.name ?? ''),
+            el('td', {}, `${when(r.at)} · ${whoName(r.by)}`)));
+
+        return el('details', { class: 'removed-parts' }, el('summary', {}, `ที่ลบไปแล้ว (${items.length})`),
+            el('table', { class: 'lay-table' }, el('tbody', {}, ...rows)));
+    }
+
+    /**
+     * Draws the centers on the left and the selected center.
+     *
+     * @returns {void}
+     */
+    function drawLayout(): void {
+        const nav = $('layout-centers');
+        const base = baseParts();
+
+        nav.replaceChildren(...layoutDraft.centers.map(c => {
+            const key = keyOf('center', undefined, c.id);
+            const button = el('button', {
+                'aria-current': String(c.id === selectedCenter),
+                class: `secondary${base.has(key) ? '' : ' new'}${marked.has(key) ? ' removing' : ''}`,
+                'data-center': c.id,
+                type: 'button'
+            }, c.name ?? c.id);
+
+            button.addEventListener('click', () => {
+                selectedCenter = c.id;
+                drawLayout();
+            });
+
+            return button;
+        }));
+
+        const add = el('button', { id: 'layout-add-center', type: 'button' }, '+ ศูนย์');
+
+        add.addEventListener('click', addCenter);
+        nav.append(add);
+
+        const gone = removedList(undefined);
+
+        if (gone) {
+            nav.append(gone);
+        }
+
+        const center = centerOf(selectedCenter);
+        const panel = $('layout-center');
+
+        if (!center) {
+            panel.replaceChildren(el('p', { class: 'empty' }, layoutDraft.centers.length ? 'เลือกศูนย์ทางซ้าย' : 'ยังไม่มีศูนย์ กด "+ ศูนย์" เพื่อสร้าง'));
+            drawFoot();
+
+            return;
+        }
+
+        const key = keyOf('center', undefined, center.id);
+        const head = el('div', { class: `lay-head${marked.has(key) ? ' removing' : ''}` },
+            el('label', {}, 'id', el('span', { class: 'locked', title: 'id ตายตัวเมื่อสร้างแล้ว' }, center.id)),
+            el('label', {}, 'ชื่อศูนย์', textInput(center as unknown as Record<string, unknown>, 'name', key, 'ชื่อศูนย์')),
+            el('label', {}, 'เส้นทางของศูนย์', pathwaySelect(center, center, key)),
+            removeButton(key, () => {
+                layoutDraft.centers.splice(layoutDraft.centers.indexOf(center), 1);
+                selectedCenter = layoutDraft.centers[0]?.id;
+            }));
+        const addClinic = el('button', { id: 'layout-add-clinic', type: 'button' }, '+ คลินิก');
+        const addStation = el('button', { id: 'layout-add-station', type: 'button' }, '+ สถานี');
+
+        addClinic.addEventListener('click', () => {
+            const clinic: ILClinic = { id: '' };
+
+            fresh.add(clinic);
+            (center.clinics ??= []).push(clinic);
+            drawLayout();
+        });
+        addStation.addEventListener('click', () => {
+            const station: ILStation = { id: '', lounge: '', stages: [] };
+
+            fresh.add(station);
+            center.stations.push(station);
+            drawLayout();
+        });
+        panel.replaceChildren(head,
+            el('div', { class: 'lay-section' }, el('h3', {}, 'คลินิก'), addClinic), clinicsTable(center),
+            el('div', { class: 'lay-section' }, el('h3', {}, 'สถานี'), addStation), stationsTable(center),
+            removedList(center.id));
+        drawFoot();
+    }
+
+    /**
+     * Adds a center to the draft: an id and a name asked for, and the default pathway every center keeps.
+     *
+     * @returns {void}
+     */
+    function addCenter(): void {
+        const id = (prompt('id ของศูนย์ใหม่ (ตั้งได้ครั้งเดียว เปลี่ยนไม่ได้ภายหลัง)') ?? '').trim();
+
+        if (!id) {
+            return;
+        }
+        if (layoutDraft.centers.some(c => c.id === id)) {
+            say('layout-error', 'มีศูนย์ที่ใช้ id นี้อยู่แล้ว');
+
+            return;
+        }
+
+        const name = (prompt('ชื่อศูนย์') ?? '').trim();
+        const center: ILCenter = {
+            id,
+            ...name ? { name } : {},
+            pathways: [ { id: 'default', stages: [ { id: 'waiting' }, { id: 'done' } ] } ],
+            stations: []
+        };
+
+        say('layout-error');
+        fresh.add(center);
+        layoutDraft.centers.push(center);
+        selectedCenter = id;
+        drawLayout();
+    }
+
+    /**
+     * Starts a draft from a layout the service sent.
+     *
+     * @param {ILayoutRead} read - The layout, its removed parts and its version.
+     * @returns {void}
+     */
+    function startDraft(read: ILayoutRead): void {
+        layoutRead = read;
+        layoutBase = clone(read.layout);
+        layoutDraft = clone(read.layout);
+        marked = new Set();
+        fresh = new WeakSet();
+        if (!centerOf(selectedCenter)) {
+            selectedCenter = layoutDraft.centers[0]?.id;
+        }
+        $('layout-grid').hidden = false;
+        $('layout-foot').hidden = false;
+        drawLayout();
+    }
+
+    /**
+     * Reads the layout from the service and starts a draft from it.
+     *
+     * @returns {Promise<void>}
+     */
+    async function loadLayout(): Promise<void> {
+        say('layout-error');
+        try {
+            const read = await api<ILayoutRead>('/layout');
+
+            if (read) {
+                startDraft(read);
+            }
+        } catch {
+            say('layout-error', 'อ่านผังไม่ได้ ลองโหลดใหม่');
+        }
+    }
+
+    /**
+     * Says what is wrong with the draft before the service is asked: a new part with no id.
+     *
+     * @returns {string|undefined}
+     */
+    function draftProblem(): string | undefined {
+        for (const c of layoutDraft.centers) {
+            if (marked.has(keyOf('center', undefined, c.id))) {
+                continue;
+            }
+            for (const part of [ ...c.clinics ?? [], ...c.stations ]) {
+                if (!part.id) {
+                    return `มี${'lounge' in part ? 'สถานี' : 'คลินิก'}ใหม่ในศูนย์ ${c.name ?? c.id} ที่ยังไม่ได้ใส่ id`;
+                }
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Opens the review: every change of the draft.
+     *
+     * @returns {void}
+     */
+    function openReview(): void {
+        const problem = draftProblem();
+
+        if (problem) {
+            say('layout-error', problem);
+
+            return;
+        }
+        say('layout-error');
+        $('layout-changes').replaceChildren(...diffList(layoutBase, effective()).map(d => el('li', { 'data-op': d.op }, describeDiff(d))));
+        $('layout-refusals').hidden = true;
+        $('layout-review').hidden = false;
+    }
+
+    /**
+     * Shows the refusals of a save in the review and in a toast.
+     *
+     * @param {IRefusal[]} refusals - What the service refused, and why.
+     * @returns {void}
+     */
+    function showRefusals(refusals: IRefusal[]): void {
+        const box = $('layout-refusals');
+        const texts = refusals.map(describeRefusal);
+
+        box.replaceChildren(el('strong', {}, 'บันทึกไม่ได้'), el('ul', {}, ...texts.map(t => el('li', {}, t))));
+        box.hidden = false;
+        say('layout-error', `บันทึกไม่ได้: ${texts.join(' / ')}`);
+    }
+
+    /**
+     * Lists the differences of the layout the other administrator saved, and of the draft, marking the parts both changed.
+     *
+     * @param {ILayoutRead} theirs - The layout as it is now.
+     * @returns {void}
+     */
+    function openConflict(theirs: ILayoutRead): void {
+        const other = diffList(layoutBase, theirs.layout);
+        const mine = diffList(layoutBase, effective());
+        const both = new Set(other.map(d => d.key).filter(k => mine.some(m => m.key === k)));
+        const list = (diffs: IDiff[]) => diffs.map(d => el('li', { class: both.has(d.key) ? 'both' : '' },
+            describeDiff(d), both.has(d.key) ? ' (ทั้งสองฝ่ายแก้ส่วนนี้)' : ''));
+
+        $('layout-conflict-text').textContent = `ผังฉบับที่ ${theirs.version} ถูกบันทึกไปแล้วหลังจากที่คุณเริ่มร่าง `
+            + 'ส่วนที่ทั้งสองฝ่ายแก้จะใช้ค่าของอีกฝ่าย';
+        $('layout-theirs').replaceChildren(...list(other));
+        $('layout-mine').replaceChildren(...list(mine));
+        pendingTheirs = theirs;
+        $('layout-review').hidden = true;
+        $('layout-conflict').hidden = false;
+    }
+
+    /**
+     * Puts the draft on the newer layout: what the draft changed is kept, except the parts the other administrator changed
+     * too, which take their value.
+     *
+     * @returns {void}
+     */
+    function rebaseDraft(): void {
+        const theirs = pendingTheirs;
+
+        if (!theirs) {
+            return;
+        }
+
+        const other = new Set(diffList(layoutBase, theirs.layout).map(d => d.key));
+        const mine = diffList(layoutBase, effective()).filter(d => !other.has(d.key));
+        const next = clone(theirs.layout);
+        const place = (list: { id: string; }[], id: string, value: Record<string, unknown>) => {
+            const at = list.findIndex(p => p.id === id);
+            const part = { ...value, id };
+
+            if (at < 0) {
+                list.push(part);
+            } else {
+                list[at] = part;
+            }
+        };
+        const lists: Record<string, 'clinics' | 'pathways' | 'stations'> = { clinic: 'clinics', pathway: 'pathways', station: 'stations' };
+        const added: { id: string; kind: string; scope?: string; }[] = [];
+
+        for (const d of mine) {
+            const [ a, b ] = d.key.slice(d.kind.length + 1).split('/');
+            const center = next.centers.find(c => c.id === a);
+            const value = (d.after ?? {}) as Record<string, unknown>;
+
+            if (d.kind === 'center') {
+                if (d.op === 'remove') {
+                    next.centers = next.centers.filter(c => c.id !== a);
+                } else if (center) {
+                    for (const f of [ 'name', 'pathway' ]) {
+                        if (f in value) {
+                            (center as unknown as Record<string, unknown>)[f] = value[f];
+                        } else {
+                            delete (center as unknown as Record<string, unknown>)[f];
+                        }
+                    }
+                } else {
+                    next.centers.push({ ...value, id: a ?? '', stations: [] } as ILCenter);
+                }
+            } else if (d.kind === 'stage') {
+                if (d.op === 'remove') {
+                    next.stages = next.stages.filter(s => s.id !== a);
+                } else {
+                    place(next.stages, a ?? '', value);
+                }
+            } else if (center && lists[d.kind]) {
+                const name = lists[d.kind] as 'clinics' | 'pathways' | 'stations';
+                const list = (center[name] ??= []) as { id: string; }[];
+
+                if (d.op === 'remove') {
+                    (center as unknown as Record<string, unknown>)[name] = list.filter(p => p.id !== b);
+                } else {
+                    place(list, b ?? '', value);
+                }
+            }
+            if (d.op === 'add') {
+                added.push({ id: d.kind === 'center' ? a ?? '' : b ?? a ?? '', kind: d.kind, ...d.kind === 'center' || d.kind === 'stage' ? {} : { scope: a ?? '' } });
+            }
+        }
+
+        layoutRead = theirs;
+        layoutBase = clone(theirs.layout);
+        layoutDraft = next;
+        marked = new Set();
+        fresh = new WeakSet();
+        // What the draft added is new against the layout it now sits on.
+        for (const part of added) {
+            const center = part.kind === 'center' ? centerOf(part.id) : centerOf(part.scope);
+            const found = part.kind === 'center' ? center : [ ...center?.clinics ?? [], ...center?.stations ?? [] ].find(p => p.id === part.id);
+
+            if (found) {
+                fresh.add(found);
+            }
+        }
+        pendingTheirs = undefined;
+        $('layout-conflict').hidden = true;
+        if (!centerOf(selectedCenter)) {
+            selectedCenter = layoutDraft.centers[0]?.id;
+        }
+        drawLayout();
+        say('layout-error');
+        say('layout-ok', 'ย้ายร่างของคุณไปบนผังฉบับใหม่แล้ว ตรวจอีกครั้งแล้วบันทึกได้เลย');
+    }
+
+    /**
+     * Sends the draft with the version it was read at.
+     *
+     * @returns {Promise<void>}
+     */
+    async function saveDraft(): Promise<void> {
+        if (saving || !layoutRead) {
+            return;
+        }
+        saving = true;
+        say('layout-ok');
+        try {
+            const result = await call('/layout', 'PUT', { layout: effective(), version: layoutRead.version });
+
+            if (!result) {
+                return;
+            }
+
+            const body = result.body as unknown as ILayoutRead & { refusals?: IRefusal[]; reason?: string; };
+
+            if (result.status === 409) {
+                openConflict(body);
+            } else if (result.status === 422) {
+                showRefusals(body.refusals ?? []);
+            } else if (result.status >= 400) {
+                say('layout-error', `บันทึกไม่ได้${body.reason ? `: ${body.reason}` : ' ลองใหม่'}`);
+            } else {
+                const n = diffList(layoutBase, effective()).length;
+
+                startDraft(body);
+                $('layout-review').hidden = true;
+                say('layout-error');
+                say('layout-ok', `บันทึกแล้ว ${n} การเปลี่ยนแปลง เป็นผังฉบับที่ ${body.version}`);
+            }
+        } catch {
+            say('layout-error', 'บันทึกไม่สำเร็จ ลองใหม่');
+        } finally {
+            saving = false;
+        }
+    }
+
+    /**
+     * Wires the Layout tab.
+     *
+     * @returns {void}
+     */
+    function wireLayout(): void {
+        $('layout-reload').addEventListener('click', loadLayout);
+        $('layout-discard').addEventListener('click', () => {
+            if (confirm('ทิ้งร่าง? การเปลี่ยนแปลงทั้งหมดในร่างจะหายไป')) {
+                startDraft(layoutRead as ILayoutRead);
+                say('layout-ok');
+            }
+        });
+        $('layout-review-open').addEventListener('click', openReview);
+        $('layout-review-close').addEventListener('click', () => {
+            $('layout-review').hidden = true;
+        });
+        $('layout-review-back').addEventListener('click', () => {
+            $('layout-review').hidden = true;
+        });
+        $('layout-save').addEventListener('click', saveDraft);
+        $('layout-rebase').addEventListener('click', rebaseDraft);
+        $('layout-conflict-discard').addEventListener('click', () => {
+            const theirs = pendingTheirs;
+
+            $('layout-conflict').hidden = true;
+            pendingTheirs = undefined;
+            if (theirs) {
+                startDraft(theirs);
+            }
+        });
+    }
+
     /**
      * Opens a tab. Only Accounts and History work yet; the others say they are coming.
      *
@@ -504,6 +1423,9 @@
         }
         if (name === 'history') {
             loadHistory();
+        }
+        if (name === 'layout') {
+            loadLayout();
         }
     }
 
@@ -540,6 +1462,7 @@
         b.addEventListener('click', () => showTab(b.dataset.tab ?? 'history'));
     });
     wireAccounts();
+    wireLayout();
     $('history-reload').addEventListener('click', () => loadHistory());
     $('sign-out').addEventListener('click', () => {
         sessionStorage.removeItem(TOKEN_KEY);

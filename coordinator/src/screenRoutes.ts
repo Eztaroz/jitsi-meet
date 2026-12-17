@@ -148,7 +148,8 @@ export interface IScreenSessions {
 
     /** Who may, and in which roles: the coordinator accounts and the roles they hold. */
     accounts: Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'audit' | 'coordinatorAccount' | 'coordinatorAccounts'
-        | 'noteCoordinatorSignIn' | 'removeCoordinatorAccount' | 'roleHeldBy' | 'rolesOf' | 'setCoordinatorAdministrator'>;
+        | 'coordinatorRoles' | 'layout' | 'noteCoordinatorSignIn' | 'removeCoordinatorAccount' | 'roleHeldBy' | 'rolesOf' | 'saveLayout'
+        | 'setCoordinatorAdministrator'>;
     sessionKey: Buffer | string;
     sessionTtlMs: number;
 }
