@@ -164,6 +164,23 @@ for (const backend of databases) {
             assert.equal(store.coordinatorAccount('12345'), undefined);
         });
 
+        it('keeps the administrator flag across a restart; an account starts without it', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            assert.equal(store.setCoordinatorAdministrator('12345', true), true);
+            assert.equal(store.setCoordinatorAdministrator('99999', true), false);
+            assert.equal(store.coordinatorAccount('00001'), undefined);
+            store.close();
+
+            const again = open();
+
+            assert.deepEqual(again.coordinatorAccount('12345'), { addedAt: T0, administrator: true, staffId: '12345' });
+            again.setCoordinatorAdministrator('12345', false);
+            assert.deepEqual(again.coordinatorAccount('12345'), { addedAt: T0, staffId: '12345' });
+        });
+
         it('keeps the accounts through the retention sweep', async () => {
             const store = (await fresh())();
 
