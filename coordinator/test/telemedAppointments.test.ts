@@ -14,9 +14,9 @@ import {
     type IHisConfig,
     type ITelemedAppointment
 } from '../src/his.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import type { ILayout } from '../src/rooms.ts';
 import { Store } from '../src/store.ts';
 
 // Every HN and name here is made up.

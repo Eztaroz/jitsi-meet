@@ -10,11 +10,12 @@ import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import { CoordinatorService } from '../src/coordinatorService.ts';
 import type { IAppointment, IAppointmentSource, IDayAppointmentSource, ITelemedAppointment } from '../src/his.ts';
 import { signToken } from '../src/jwt.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import { DatabaseError } from '../src/mariadbClient.ts';
 import type { INhsoChecker } from '../src/nhso.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
 import { Store } from '../src/store.ts';
 

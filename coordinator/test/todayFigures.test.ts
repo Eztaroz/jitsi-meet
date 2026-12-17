@@ -9,9 +9,10 @@ import { after, before, describe, it, mock } from 'node:test';
 
 import { CoordinatorService } from '../src/coordinatorService.ts';
 import { signToken } from '../src/jwt.ts';
+import { type ILayoutSource as ILayout } from '../src/layout.ts';
 import type { Prosody } from '../src/prosody.ts';
 import type { RecorderBot } from '../src/recorderBot.ts';
-import { type ILayout, parseRoleMarker } from '../src/rooms.ts';
+import { parseRoleMarker } from '../src/rooms.ts';
 import { createScreenRoutes } from '../src/screenRoutes.ts';
 import { Store } from '../src/store.ts';
 

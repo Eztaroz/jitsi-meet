@@ -25,6 +25,9 @@ export interface ITeam {
     free: ITeamMember[];
     id: string;
     lounge: string;
+
+    /** What the screen calls the station: its name, else its id. */
+    name: string;
     stages: string[];
 }
 
@@ -37,7 +40,7 @@ export interface ITeam {
  * @param {IRoom[]} rooms - The rooms, as the service describes them: staff in a patient's room carry their station.
  * @returns {ITeam[]}
  */
-export function describeTeams(layout: ILayout, rooms: IRoom[]): ITeam[] {
+export function describeTeams(layout: Pick<ILayout, 'centers'>, rooms: IRoom[]): ITeam[] {
     const staffOf = (room: IRoom) => room.occupants.filter(o => o.role === 'staff');
     const member = (o: IRoom['occupants'][number]): ITeamMember => ({
         endpointId: o.endpointId,
@@ -53,6 +56,7 @@ export function describeTeams(layout: ILayout, rooms: IRoom[]): ITeam[] {
             .flatMap(room => staffOf(room).map(member)),
         id: station.id,
         lounge: station.lounge,
+        name: station.name ?? station.id,
         stages: station.stages
     }));
 }

@@ -74,7 +74,7 @@ export interface IAuditEntry {
  * @param {ILayout} layout - The stations, with their lounges.
  * @returns {string}
  */
-export function auditRef(key: string, room: string, layout: ILayout): string {
+export function auditRef(key: string, room: string, layout: Pick<ILayout, 'centers'>): string {
     const safe = backendSafeRoomName(room);
 
     if (stationsOf(layout).some(s => backendSafeRoomName(s.lounge) === safe)) {
@@ -99,7 +99,7 @@ export function moveEntry(move: IMove, { at, issuer, key, layout }: {
     at: Date;
     issuer: string;
     key: string;
-    layout: ILayout;
+    layout: Pick<ILayout, 'centers'>;
 }): IAuditEntry {
     return {
         at,
@@ -123,7 +123,7 @@ export function joinEntry({ at, issuer, key, layout, outcome, reason, room }: {
     at: Date;
     issuer: string;
     key: string;
-    layout: ILayout;
+    layout: Pick<ILayout, 'centers'>;
     outcome: 'ok' | 'refused';
     reason?: string;
     room: string;

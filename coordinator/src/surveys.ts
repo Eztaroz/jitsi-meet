@@ -130,7 +130,7 @@ function sameRoom(reported: string, name: string): boolean {
  */
 export function placeSurvey({ identityId, layout, room, state }: {
     identityId: string;
-    layout: ILayout;
+    layout: Pick<ILayout, 'centers'>;
     room: string;
     state: IState;
 }): ISurveyPlace {
