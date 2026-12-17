@@ -5,6 +5,7 @@ import { setTestProperties } from '../../helpers/TestProperties';
 import {
     callCoordinator,
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     getAudit,
     getEncounter,
     getQueues,
@@ -63,7 +64,7 @@ describe('Coordinator: reopening a done encounter', () => {
         await screen.driver.url(screenUrl());
         await (await find('#signin-token')).setValue(generateToken({
             displayName: coordinator.name,
-            userClaims: { hospital_role: 'coordinator', id: coordinator.id }
+            userClaims: { hospital_role: 'coordinator', id: coordinatorWithRole(coordinator.id) }
         }).jwt);
         await (await find('#signin-submit')).click();
         await (await find('#board')).waitForDisplayed({ timeout: 10_000 });

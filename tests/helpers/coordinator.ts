@@ -365,19 +365,20 @@ export async function clickInPanel(screen: Participant, selector: string): Promi
 
 /** An audit entry as the API reports it. */
 export interface IAuditEntry {
-    action?: 'choose' | 'play' | 'stop';
+    action?: 'choose' | 'play' | 'stop' | 'switch';
     at: string;
     destination?: string;
     doctor?: string;
     encounterId?: string;
     from?: string;
     issuer: string;
-    kind: 'call_next' | 'consultation_unrecorded' | 'doctor' | 'move' | 'questionnaire_sent' | 'reopen' | 'stage' | 'video';
+    kind: 'call_next' | 'consultation_unrecorded' | 'doctor' | 'move' | 'questionnaire_sent' | 'reopen' | 'role' | 'stage' | 'video';
     outcome: string;
     participantId?: string;
     previousDoctor?: string;
     questionnaire?: string;
     reason?: string;
+    role?: string;
     source?: string;
     to?: string;
     video?: string;
@@ -495,6 +496,84 @@ export async function withServiceLog<T>(step: () => Promise<T>): Promise<T> {
 export function accountsCommand(...args: string[]): string {
     return execFileSync('docker', [ 'exec', config.coordinator.container ?? '', 'node', '--disable-warning=ExperimentalWarning',
         'src/coordinatorAccountsMain.ts', ...args ], { encoding: 'utf8', stdio: 'pipe' });
+}
+
+/**
+ * Runs a few lines of code against the service's own database, in its container: the admin page that grants roles is
+ * its own spec's business, and the access migration only covers the accounts that exist at a release.
+ *
+ * @param {string} body - The code. It has `store`, and the settings it is given as `process.env`.
+ * @param {Record<string, string>} env - The settings.
+ * @returns {void}
+ */
+function inStore(body: string, env: Record<string, string>): void {
+    const script = `
+        import { mariaDbConfig } from './src/config.ts';
+        import { buildLayout } from './src/layout.ts';
+        import { layoutOfStored } from './src/layoutStorage.ts';
+        import { MariaDbStore } from './src/mariadbStore.ts';
+        import { allCentersAndStages } from './src/roles.ts';
+        import { Store } from './src/store.ts';
+
+        const store = process.env.COORDINATOR_MARIADB_HOST?.trim()
+            ? new MariaDbStore(mariaDbConfig(process.env))
+            : new Store(process.env.COORDINATOR_DATA_DIR?.trim() || '/var/lib/coordinator');
+
+        try {
+            ${body}
+        } finally {
+            store.close();
+        }`;
+
+    execFileSync('docker', [ 'exec', ...Object.entries(env).flatMap(([ key, value ]) => [ '-e', `${key}=${value}` ]),
+        config.coordinator.container ?? '', 'node', '--disable-warning=ExperimentalWarning', '--input-type=module', '-e', script ],
+    { stdio: 'pipe' });
+}
+
+/**
+ * Makes an account a coordinator account with one role, `All centers and stages` (the access migration's role), straight
+ * in the service's database. An account that exists, and a role it holds, are left as they are.
+ *
+ * @param {string} id - The staff id, which the coordinator's token carries as `context.user.id`.
+ * @param {string} [name] - The name to keep with the account.
+ * @returns {string} The staff id, so that a token's claims can be written around the call.
+ */
+export function coordinatorWithRole(id: string, name?: string): string {
+    inStore(`
+            const role = allCentersAndStages(buildLayout(layoutOfStored(store.layout())));
+
+            store.addCoordinatorAccount({ addedAt: new Date(), name: process.env.STAFF_NAME || undefined, staffId: process.env.STAFF_ID });
+            store.addCoordinatorRole(role);
+            store.grantRole(process.env.STAFF_ID, role.id);`, { STAFF_ID: id, STAFF_NAME: name ?? '' });
+
+    return id;
+}
+
+/**
+ * Gives an account one more role, made if it is not there, that covers what the layout does now.
+ *
+ * @param {string} id - The staff id.
+ * @param {string} roleName - The role's name.
+ * @returns {void}
+ */
+export function giveRole(id: string, roleName: string): void {
+    inStore(`
+            const everything = allCentersAndStages(buildLayout(layoutOfStored(store.layout())));
+            const role = { ...everything, id: process.env.ROLE_NAME, name: process.env.ROLE_NAME };
+
+            store.addCoordinatorRole(role);
+            store.grantRole(process.env.STAFF_ID, role.id);`, { ROLE_NAME: roleName, STAFF_ID: id });
+}
+
+/**
+ * Takes a role from an account, at once.
+ *
+ * @param {string} id - The staff id.
+ * @param {string} roleId - The role's id, which is its name for a role `giveRole` made.
+ * @returns {void}
+ */
+export function withdrawRole(id: string, roleId: string): void {
+    inStore('store.revokeRole(process.env.STAFF_ID, process.env.ROLE_ID);', { ROLE_ID: roleId, STAFF_ID: id });
 }
 
 /**

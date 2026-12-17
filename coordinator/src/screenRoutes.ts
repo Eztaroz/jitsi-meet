@@ -5,16 +5,18 @@ import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 
+import { inRole } from './actingRole.ts';
 import { AuthMedPsuError, type IAuthMedPsuConfig, authorizeUrl, newPkce, signedInUser } from './authMedPsu.ts';
 import type { CoordinatorService } from './coordinatorService.ts';
 import { encounterBody } from './encounterBody.ts';
-import { HttpError, send } from './http.ts';
+import { HttpError, readJson, send } from './http.ts';
 import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import { ProsodyUnavailableError } from './prosody.ts';
 import { describeSent } from './questionnaires.ts';
 import type { IRoom } from './rooms.ts';
 import { type ICoordinator, type ICoordinatorAuth, SignInError, verifyCoordinator } from './screenAuth.ts';
+import { roleEntry } from './audit.ts';
 import { isSessionToken, signSession, verifySession } from './screenSession.ts';
 import type { IStore } from './store.ts';
 import { type ITelemedState, telemedFigures } from './telemed.ts';
@@ -141,18 +143,22 @@ function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?:
     };
 }
 
-/** How coordinators sign in through AuthMedPSU (ADR 0022). */
-export interface IScreenSso {
+/** What the screen's session tokens are made and checked with, and the accounts and roles they are checked against. */
+export interface IScreenSessions {
 
-    /** Who may: the coordinator accounts, kept by hand. */
+    /** Who may, and in which roles: the coordinator accounts and the roles they hold. */
     accounts: Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'audit' | 'coordinatorAccount' | 'coordinatorAccounts'
-        | 'noteCoordinatorSignIn' | 'removeCoordinatorAccount' | 'setCoordinatorAdministrator'>;
+        | 'noteCoordinatorSignIn' | 'removeCoordinatorAccount' | 'roleHeldBy' | 'rolesOf' | 'setCoordinatorAdministrator'>;
+    sessionKey: Buffer | string;
+    sessionTtlMs: number;
+}
+
+/** How coordinators sign in through AuthMedPSU (ADR 0022). */
+export interface IScreenSso extends IScreenSessions {
     authMedPsu: IAuthMedPsuConfig;
 
     /** The fetch AuthMedPSU is asked with; tests bring their own. */
     fetch?: typeof fetch;
-    sessionKey: Buffer | string;
-    sessionTtlMs: number;
 }
 
 /** The cookie that holds the PKCE verifier while the coordinator is at AuthMedPSU's login page. */
@@ -313,39 +319,52 @@ async function ssoCallback(req: IncomingMessage, res: ServerResponse, sso: IScre
  * @param {CoordinatorService} options.service - The coordinator service.
  * @param {ICoordinatorAuth} options.screen - How coordinators sign in with the hospital issuer's token.
  * @param {IScreenSso} options.sso - How coordinators sign in through AuthMedPSU. Without either there is no screen.
+ * @param {IScreenSessions} [options.sessions] - How session tokens are made and checked; the AuthMedPSU sign-in's own
+ * by default. The hospital issuer's token needs them too: it is traded for a session in a role (ADR 0031).
  * @returns {Function}
  */
-export function createScreenRoutes({ act, screen, service, sso }: {
+export function createScreenRoutes({ act, screen, service, sessions: given, sso }: {
     act: (req: IncomingMessage, res: ServerResponse, pathname: string, issuer: string) => Promise<boolean>;
     screen?: ICoordinatorAuth;
     service: CoordinatorService;
+    sessions?: IScreenSessions;
     sso?: IScreenSso;
 }) {
+    const sessions = given ?? sso;
+
     /**
-     * Checks a bearer token: the screen's own session token, or the hospital issuer's.
+     * Checks a bearer token: the screen's own session token, or the hospital issuer's. Which one it was is told by
+     * `viaIssuer`: that one only proves who someone is, and is traded for a session in a role (ADR 0031).
      *
      * @param {string} token - The token.
-     * @returns {Promise<ICoordinator>}
+     * @returns {Promise<Object>}
      * @throws {SignInError} When it does not sign a coordinator in.
      */
-    async function coordinatorOf(token: string): Promise<ICoordinator> {
-        if (sso && isSessionToken(token)) {
-            const session = verifySession(token, sso.sessionKey);
+    async function coordinatorOf(token: string): Promise<ICoordinator & { role?: string; viaIssuer: boolean; }> {
+        if (sessions && isSessionToken(token)) {
+            const session = verifySession(token, sessions.sessionKey);
 
             // Asked at every request, so that removing an account shuts its sessions out at once.
-            const account = sso.accounts.coordinatorAccount(session.id);
+            const account = sessions.accounts.coordinatorAccount(session.id);
 
             if (!account) {
                 throw new SignInError('not_a_coordinator');
             }
 
-            return { ...account.administrator ? { administrator: true } : {}, id: session.id, name: session.name ?? account.name };
+            return {
+                ...account.administrator ? { administrator: true } : {},
+                expiresAt: session.exp,
+                id: session.id,
+                name: session.name ?? account.name,
+                ...session.role ? { role: session.role } : {},
+                viaIssuer: false
+            };
         }
         if (!screen) {
             throw new SignInError('unsupported_algorithm');
         }
 
-        return verifyCoordinator(token, screen);
+        return { ...await verifyCoordinator(token, screen), viaIssuer: true };
     }
 
     /**
@@ -420,120 +439,197 @@ export function createScreenRoutes({ act, screen, service, sso }: {
         try {
             const route = pathname.slice('/screen/api'.length);
 
-            if (route === '/state' && req.method === 'GET') {
-                const rooms = await service.rooms();
-                const queues = service.queues(rooms);
-                const examination = service.examinationQueues(rooms);
-                const onScreen = (entries: { encounterId: string; }[]) => entries.map(e => screenEntry(service, e));
-                const eachOnScreen = (lists: Record<string, { encounterId: string; }[]>) =>
-                    Object.fromEntries(Object.entries(lists).map(([ key, entries ]) => [ key, onScreen(entries) ]));
-                const recent = Date.now() - 2 * 60_000;
+            if ((route === '/roles' && req.method === 'GET') || (route === '/role' && req.method === 'POST')) {
+                // The hospital issuer's token names a coordinator account, or it does not sign in (ADR 0031).
+                if (!sessions?.accounts.coordinatorAccount(coordinator.id)) {
+                    log.info('role refused: no coordinator account', { code: 'not_a_coordinator', route, staffId: coordinator.id });
+                    send(res, 403, { error: 'not_a_coordinator' });
 
+                    return;
+                }
+            }
+            if (route === '/roles' && req.method === 'GET' && sessions) {
                 send(res, 200, {
-                    centers: service.centers(),
-                    clinics: service.clinics(),
-                    coordinator,
-                    done: service.doneToday(rooms),
-                    examination: {
-                        doctors: eachOnScreen(examination.doctors),
-                        unassigned: onScreen(examination.unassigned)
-                    },
-                    nhso: screenNhso(service),
-                    moves: service.state.moves
-                        .filter(m => m.startedAt.getTime() >= recent || m.state === 'counting_down')
-                        .map(m => ({
-                            destination: m.destination,
-                            endpointId: m.endpointId,
-                            id: m.id,
-                            origin: m.origin,
-                            reason: m.reason,
-                            startedAt: m.startedAt,
-                            state: m.state
-                        })),
-                    questionnaires: {
-                        catalogue: service.questionnaireCatalogue().map(({ id, title }) => ({ id, title })),
-                        sent: Object.fromEntries(service.state.encounters
-                            .filter(e => e.stage !== 'done' && e.questionnaires?.length)
-                            .map(e => [ e.id, (e.questionnaires ?? []).map(describeSent) ]))
-                    },
-                    queues: eachOnScreen(queues),
-                    rooms: rooms.map(room => screenRoom(service, room)),
-                    videoCatalogue: service.videoCatalogue().map(({ id, title }) => ({ id, title })),
-                    videos: service.playingVideos(),
-                    stages: service.stages().map(({ id, name }) => ({ id, name })),
-                    teams: service.teams(rooms),
-                    telemed: screenTelemed(service, rooms)
+                    // Administering is for AuthMedPSU's sessions alone: the issuer's token is not one (ADR 0030).
+                    administrator: Boolean(coordinator.administrator),
+                    roles: sessions.accounts.rolesOf(coordinator.id)
                 });
 
                 return;
             }
-            if (route === '/telemed' && req.method === 'GET') {
-                const list = screenTelemedList(service, await service.rooms(),
-                    searchParams.get('clinic') || undefined);
+            if (route === '/role' && req.method === 'POST' && sessions) {
+                const body = await readJson(req) as { role?: unknown; } | null;
 
-                if (!list) {
+                if (typeof body?.role !== 'string' || !body.role) {
+                    throw new HttpError(400, 'role must be a role\'s id');
+                }
+
+                const held = sessions.accounts.roleHeldBy(coordinator.id, body.role);
+
+                if (!held) {
+                    log.warn('role refused', { code: 'role_withdrawn', route: '/role', staffId: coordinator.id });
+                    send(res, 403, { error: 'role_withdrawn' });
+
+                    return;
+                }
+
+                const now = new Date();
+
+                // Switching keeps the first token's exp: it never lengthens the session (ADR 0031).
+                const expiresAt = coordinator.expiresAt ?? Math.floor(now.getTime() / 1000) + Math.floor(sessions.sessionTtlMs / 1000);
+
+                if (coordinator.role !== held.id) {
+                    sessions.accounts.addAudit(roleEntry({ at: now, issuer: coordinator.id, previousRole: coordinator.role, role: held.id }));
+                }
+                send(res, 200, {
+                    role: held,
+                    token: signSession({ id: coordinator.id, name: coordinator.name, role: held.id }, sessions.sessionKey,
+                        sessions.sessionTtlMs, now, expiresAt)
+                });
+
+                return;
+            }
+
+            // Every other route is for a token that names a role the account still holds (ADR 0030).
+            if (coordinator.viaIssuer || !coordinator.role) {
+                log.warn('role refused', { code: 'no_role_chosen', route, staffId: coordinator.id });
+                send(res, 403, { error: 'no_role_chosen' });
+
+                return;
+            }
+
+            const role = sessions?.accounts.roleHeldBy(coordinator.id, coordinator.role);
+
+            if (!role) {
+                log.warn('role refused', { code: 'role_withdrawn', role: coordinator.role, route, staffId: coordinator.id });
+                send(res, 403, { error: 'role_withdrawn' });
+
+                return;
+            }
+
+            const who: ICoordinator = {
+                ...coordinator.administrator ? { administrator: true } : {},
+                id: coordinator.id,
+                name: coordinator.name
+            };
+
+            await inRole(role.id, async () => {
+                if (route === '/state' && req.method === 'GET') {
+                    const rooms = await service.rooms();
+                    const queues = service.queues(rooms);
+                    const examination = service.examinationQueues(rooms);
+                    const onScreen = (entries: { encounterId: string; }[]) => entries.map(e => screenEntry(service, e));
+                    const eachOnScreen = (lists: Record<string, { encounterId: string; }[]>) =>
+                        Object.fromEntries(Object.entries(lists).map(([ key, entries ]) => [ key, onScreen(entries) ]));
+                    const recent = Date.now() - 2 * 60_000;
+
+                    send(res, 200, {
+                        centers: service.centers(),
+                        clinics: service.clinics(),
+                        coordinator: who,
+                        done: service.doneToday(rooms),
+                        examination: {
+                            doctors: eachOnScreen(examination.doctors),
+                            unassigned: onScreen(examination.unassigned)
+                        },
+                        nhso: screenNhso(service),
+                        moves: service.state.moves
+                            .filter(m => m.startedAt.getTime() >= recent || m.state === 'counting_down')
+                            .map(m => ({
+                                destination: m.destination,
+                                endpointId: m.endpointId,
+                                id: m.id,
+                                origin: m.origin,
+                                reason: m.reason,
+                                startedAt: m.startedAt,
+                                state: m.state
+                            })),
+                        questionnaires: {
+                            catalogue: service.questionnaireCatalogue().map(({ id, title }) => ({ id, title })),
+                            sent: Object.fromEntries(service.state.encounters
+                                .filter(e => e.stage !== 'done' && e.questionnaires?.length)
+                                .map(e => [ e.id, (e.questionnaires ?? []).map(describeSent) ]))
+                        },
+                        queues: eachOnScreen(queues),
+                        role,
+                        rooms: rooms.map(room => screenRoom(service, room)),
+                        videoCatalogue: service.videoCatalogue().map(({ id, title }) => ({ id, title })),
+                        videos: service.playingVideos(),
+                        stages: service.stages().map(({ id, name }) => ({ id, name })),
+                        teams: service.teams(rooms),
+                        telemed: screenTelemed(service, rooms)
+                    });
+
+                    return;
+                }
+                if (route === '/telemed' && req.method === 'GET') {
+                    const list = screenTelemedList(service, await service.rooms(),
+                        searchParams.get('clinic') || undefined);
+
+                    if (!list) {
+                        throw new HttpError(404, 'not found');
+                    }
+                    send(res, 200, list);
+
+                    return;
+                }
+                if (route === '/today' && req.method === 'GET') {
+                    send(res, 200, todayFigures(service.state.encounters, {
+                        clinic: searchParams.get('clinic') || undefined,
+                        now: new Date(),
+                        stages: service.stages().map(s => s.id),
+                        timeZone: service.timeZone
+                    }));
+
+                    return;
+                }
+                // Joining needs the coordinator's name as well as their id, so it is the screen's own, not the hospital
+                // system's (ADR 0024).
+                const joining = req.method === 'POST' ? /^\/rooms\/([^/]+)\/join$/u.exec(route) : null;
+
+                if (joining) {
+                    let room;
+
+                    try {
+                        room = decodeURIComponent(joining[1]);
+                    } catch {
+                        throw new HttpError(400, 'bad room name');
+                    }
+
+                    const { refused, token: joinToken } = await service.joinRoom(who, room);
+
+                    send(res, refused ? 409 : 200, refused ? { error: refused } : { token: joinToken });
+
+                    return;
+                }
+                // Reopening is the screen's own: the hospital system's routes do not have it (ADR 0032).
+                const reopening = req.method === 'POST' ? /^\/encounters\/([^/]+)\/reopen$/u.exec(route) : null;
+
+                if (reopening) {
+                    const { blocking, encounter, queuePosition, refused } = await service.reopenEncounter(
+                        decodeURIComponent(reopening[1]), coordinator.id);
+
+                    if (refused === 'unknown_encounter') {
+                        send(res, 404, { error: refused });
+                    } else if (refused === 'hn_has_open_encounter' && blocking) {
+                        send(res, 409, {
+                            clinic: blocking.clinic,
+                            encounterId: blocking.id,
+                            error: refused,
+                            stage: blocking.stage
+                        });
+                    } else if (refused) {
+                        send(res, 409, { error: refused });
+                    } else {
+                        send(res, 200, { ...encounterBody(service, encounter?.id as string), queuePosition });
+                    }
+
+                    return;
+                }
+                if (!await act(req, res, route, coordinator.id)) {
                     throw new HttpError(404, 'not found');
                 }
-                send(res, 200, list);
-
-                return;
-            }
-            if (route === '/today' && req.method === 'GET') {
-                send(res, 200, todayFigures(service.state.encounters, {
-                    clinic: searchParams.get('clinic') || undefined,
-                    now: new Date(),
-                    stages: service.stages().map(s => s.id),
-                    timeZone: service.timeZone
-                }));
-
-                return;
-            }
-            // Joining needs the coordinator's name as well as their id, so it is the screen's own, not the hospital
-            // system's (ADR 0024).
-            const joining = req.method === 'POST' ? /^\/rooms\/([^/]+)\/join$/u.exec(route) : null;
-
-            if (joining) {
-                let room;
-
-                try {
-                    room = decodeURIComponent(joining[1]);
-                } catch {
-                    throw new HttpError(400, 'bad room name');
-                }
-
-                const { refused, token: joinToken } = await service.joinRoom(coordinator, room);
-
-                send(res, refused ? 409 : 200, refused ? { error: refused } : { token: joinToken });
-
-                return;
-            }
-            // Reopening is the screen's own: the hospital system's routes do not have it (ADR 0032).
-            const reopening = req.method === 'POST' ? /^\/encounters\/([^/]+)\/reopen$/u.exec(route) : null;
-
-            if (reopening) {
-                const { blocking, encounter, queuePosition, refused } = await service.reopenEncounter(
-                    decodeURIComponent(reopening[1]), coordinator.id);
-
-                if (refused === 'unknown_encounter') {
-                    send(res, 404, { error: refused });
-                } else if (refused === 'hn_has_open_encounter' && blocking) {
-                    send(res, 409, {
-                        clinic: blocking.clinic,
-                        encounterId: blocking.id,
-                        error: refused,
-                        stage: blocking.stage
-                    });
-                } else if (refused) {
-                    send(res, 409, { error: refused });
-                } else {
-                    send(res, 200, { ...encounterBody(service, encounter?.id as string), queuePosition });
-                }
-
-                return;
-            }
-            if (!await act(req, res, route, coordinator.id)) {
-                throw new HttpError(404, 'not found');
-            }
+            });
         } catch (error) {
             if (error instanceof ProsodyUnavailableError) {
                 throw new HttpError(503, `Prosody cannot be asked now (${error.code})`);

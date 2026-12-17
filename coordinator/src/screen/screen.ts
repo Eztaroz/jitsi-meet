@@ -369,6 +369,12 @@
         stageBeforeName: string;
     }
 
+    /** What a coordinator role sees (Viewing) and may do (Acting): a list of centers times a list of stage ids each. */
+    interface IRoleScope { centers: string[]; stages: string[]; }
+
+    /** A coordinator role (ADR 0030). */
+    interface IRole { acting: IRoleScope; id: string; name: string; viewing: IRoleScope; }
+
     interface IState {
         centers?: ICenterNames[];
         clinics: IClinic[];
@@ -386,6 +392,9 @@
         nhso?: { bypass: IBypassDay | null; checked: boolean; statuses: Record<string, NhsoStatus>; };
         questionnaires?: IQuestionnaires;
         queues: Record<string, IQueueEntry[]>;
+
+        /** The role the coordinator works in, as the database has it now. */
+        role?: IRole;
         rooms: IRoom[];
         stages: { id: string; name: string; }[];
         teams: ITeam[];
@@ -554,6 +563,9 @@
     let spotlightTimer: ReturnType<typeof setTimeout> | undefined;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+
+    /** Whether the coordinator is being asked for a role: the board is not read until one is chosen. */
+    let choosing = false;
 
     /**
      * Finds an element.
@@ -902,6 +914,7 @@
         $('signin').hidden = false;
         $('board').hidden = true;
         $('head').hidden = true;
+        hideRolePages();
         showNhsoControl(false);
         closeClinicChoices();
         showView('queue');
@@ -4684,6 +4697,236 @@
     });
 
     /**
+     * Hides the pages of choosing a role, and the chip's list.
+     *
+     * @returns {void}
+     */
+    function hideRolePages(): void {
+        choosing = false;
+        $('role-picker').hidden = true;
+        $('no-access').hidden = true;
+        $('role-pop').hidden = true;
+        $('role-chip').setAttribute('aria-expanded', 'false');
+    }
+
+    /**
+     * Says in a few words what a role sees and does.
+     *
+     * @param {IRole} role - The role.
+     * @returns {string}
+     */
+    function describeRole(role: IRole): string {
+        const scope = (s: IRoleScope) => (s.centers.length && s.stages.length ? `${s.centers.length} ศูนย์ × ${s.stages.length} ขั้น` : 'ไม่มี');
+
+        return `เห็น: ${scope(role.viewing)} · ทำได้: ${scope(role.acting)}`;
+    }
+
+    /**
+     * Draws the buttons of a list of roles, one for each.
+     *
+     * @param {HTMLElement} list - Where.
+     * @param {IRole[]} roles - The roles.
+     * @param {string} [current] - The role the coordinator works in now.
+     * @returns {void}
+     */
+    function drawRoleButtons(list: HTMLElement, roles: IRole[], current?: string): void {
+        list.replaceChildren(...roles.map(role => {
+            const button = document.createElement('button');
+            const name = document.createElement('b');
+            const description = document.createElement('span');
+
+            button.type = 'button';
+            button.dataset.role = role.id;
+            button.setAttribute('aria-current', String(role.id === current));
+            name.textContent = role.name;
+            description.className = 'role-desc';
+            description.textContent = describeRole(role);
+            button.append(name, description);
+            button.addEventListener('click', () => pickRole(role.id));
+
+            return button;
+        }));
+    }
+
+    /**
+     * Shows the role the coordinator works in on the header's chip.
+     *
+     * @param {IRole|undefined} role - The role.
+     * @returns {void}
+     */
+    function drawRoleChip(role?: IRole): void {
+        $('role-chip').hidden = !role;
+        $('role-chip-name').textContent = role?.name ?? '';
+        $('role-chip').title = role ? `${role.name}: ${describeRole(role)}` : '';
+    }
+
+    /**
+     * Asks the service which roles the account holds, and has the coordinator choose one: the page of choices, or the
+     * page that says there is none; one role is taken without asking, unless a message has something to say first.
+     *
+     * @param {string} token - The token the roles are asked with.
+     * @param {string} [message] - Why the coordinator is asked again.
+     * @returns {Promise<void>}
+     */
+    function chooseRole(token: string, message?: string): Promise<void> {
+        const stale = () => sessionStorage.getItem(TOKEN_KEY) !== token;
+
+        choosing = true;
+        clearTimeout(timer);
+
+        return fetch('screen/api/roles', { headers: { Authorization: `Bearer ${token}` } })
+            .then(response => {
+                if (stale()) {
+                    return undefined;
+                }
+                if (response.status === 401 || response.status === 403) {
+                    return response.json().then((body: { error: string; }) => {
+                        showSignIn(ERRORS[body.error] || 'เข้าสู่ระบบไม่ได้');
+                    });
+                }
+                if (!response.ok) {
+                    throw new Error('roles');
+                }
+
+                return response.json().then((body: { administrator: boolean; roles: IRole[]; }) => {
+                    if (stale()) {
+                        return undefined;
+                    }
+                    $('signin').hidden = true;
+                    $('board').hidden = true;
+                    $('head').hidden = true;
+                    if (!body.roles.length) {
+                        $('role-picker').hidden = true;
+                        $('no-access').hidden = false;
+                        $('no-access-admin').hidden = !body.administrator;
+
+                        return undefined;
+                    }
+                    if (body.roles.length === 1 && !message) {
+                        return pickRole(body.roles[0]?.id ?? '');
+                    }
+                    $('no-access').hidden = true;
+                    $('role-picker').hidden = false;
+                    $('picker-message').hidden = !message;
+                    $('picker-message').textContent = message ?? '';
+                    drawRoleButtons($('picker-list'), body.roles);
+
+                    return undefined;
+                });
+            })
+            .catch(() => {
+                if (stale()) {
+                    return;
+                }
+
+                // The service could not be asked: try again as the board does.
+                choosing = false;
+                showLive(false);
+                timer = setTimeout(refresh, REFRESH_MS);
+            });
+    }
+
+    /**
+     * Chooses the role to work in, or switches to another: the service answers a new token that names it and ends when
+     * the first one does.
+     *
+     * @param {string} roleId - The role's id.
+     * @returns {Promise<void>}
+     */
+    function pickRole(roleId: string): Promise<void> {
+        const token = sessionStorage.getItem(TOKEN_KEY);
+
+        if (!token) {
+            showSignIn();
+
+            return Promise.resolve();
+        }
+        $('role-pop').hidden = true;
+
+        return fetch('screen/api/role', {
+            body: JSON.stringify({ role: roleId }),
+            headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+            method: 'POST'
+        })
+            .then(response => {
+                if (sessionStorage.getItem(TOKEN_KEY) !== token) {
+                    return undefined;
+                }
+                if (response.ok) {
+                    return response.json().then((body: { role: IRole; token: string; }) => {
+                        const switched = !$('board').hidden;
+
+                        sessionStorage.setItem(TOKEN_KEY, body.token);
+                        hideRolePages();
+
+                        // What was picked in one role may not exist in the next.
+                        if (switched) {
+                            closeDetail(false);
+                            closeAppointments(false);
+                            latest = undefined;
+                            clinicPick = '';
+                            sessionStorage.removeItem(CLINIC_KEY);
+                            say(`ตอนนี้ทำงานในบทบาท "${body.role.name}"`, 'ok');
+                        }
+
+                        return refresh();
+                    });
+                }
+
+                return response.json().then((body: { error: string; }) => {
+                    if (body.error === 'role_withdrawn') {
+                        return chooseRole(token, 'บทบาทนี้ถูกถอนออกแล้ว กรุณาเลือกบทบาทอื่น');
+                    }
+                    showSignIn(ERRORS[body.error] || 'เข้าสู่ระบบไม่ได้');
+
+                    return undefined;
+                });
+            })
+            .catch(() => {
+                say('เลือกบทบาทไม่สำเร็จ ลองใหม่อีกครั้ง', 'error');
+            });
+    }
+
+    $('role-chip').addEventListener('click', () => {
+        const token = sessionStorage.getItem(TOKEN_KEY);
+        const pop = $('role-pop');
+
+        if (!pop.hidden) {
+            pop.hidden = true;
+            $('role-chip').setAttribute('aria-expanded', 'false');
+
+            return;
+        }
+        if (!token) {
+            return;
+        }
+
+        // The roles as they are now: an administrator may have given or taken one since the page asked.
+        fetch('screen/api/roles', { headers: { Authorization: `Bearer ${token}` } })
+            .then(response => (response.ok ? response.json() : undefined))
+            .then((body?: { roles: IRole[]; }) => {
+                if (!body || sessionStorage.getItem(TOKEN_KEY) !== token) {
+                    return;
+                }
+                drawRoleButtons($('role-pop-list'), body.roles, latest?.role?.id);
+                pop.hidden = false;
+                $('role-chip').setAttribute('aria-expanded', 'true');
+            })
+            .catch(() => undefined);
+    });
+    document.addEventListener('click', event => {
+        if (!$('role-pop').hidden && !(event.target as HTMLElement).closest('.role')) {
+            $('role-pop').hidden = true;
+            $('role-chip').setAttribute('aria-expanded', 'false');
+        }
+    });
+    $('picker-sign-out').addEventListener('click', () => showSignIn());
+    $('no-access-sign-out').addEventListener('click', () => showSignIn());
+    $('no-access-admin').addEventListener('click', () => {
+        window.open(`admin#jwt=${encodeURIComponent(sessionStorage.getItem(TOKEN_KEY) ?? '')}`, '_blank');
+    });
+
+    /**
      * Reads the state from the service and draws it.
      *
      * @returns {Promise<void>} Resolved once it is drawn, or could not be read.
@@ -4694,6 +4937,9 @@
         if (!token) {
             showSignIn();
 
+            return Promise.resolve();
+        }
+        if (choosing) {
             return Promise.resolve();
         }
 
@@ -4707,6 +4953,13 @@
                 }
                 if (response.status === 401 || response.status === 403) {
                     return response.json().then((body: { error: string; }) => {
+                        // A token that names no role is for choosing one; a role taken away sends back to the choice (ADR 0030).
+                        if (body.error === 'no_role_chosen') {
+                            return chooseRole(token);
+                        }
+                        if (body.error === 'role_withdrawn') {
+                            return chooseRole(token, 'บทบาทที่ใช้อยู่ถูกถอนออกหรือเปลี่ยนแล้ว กรุณาเลือกบทบาทอีกครั้ง');
+                        }
                         showSignIn(ERRORS[body.error] || 'เข้าสู่ระบบไม่ได้');
                     });
                 }
@@ -4731,8 +4984,10 @@
                     const who = state.coordinator.name || state.coordinator.id;
 
                     $('signin').hidden = true;
+                    hideRolePages();
                     $('board').hidden = false;
                     $('head').hidden = false;
+                    drawRoleChip(state.role);
                     $('who-name').textContent = who;
                     $('who-avatar').textContent = initials(who);
                     $('admin-open').hidden = !state.coordinator.administrator;
@@ -4788,7 +5043,7 @@
                 // Only while the popup is open, and after the state: its cards are then on the board.
                 loadAppointments();
                 clearTimeout(timer);
-                if (sessionStorage.getItem(TOKEN_KEY)) {
+                if (sessionStorage.getItem(TOKEN_KEY) && !choosing) {
                     timer = setTimeout(refresh, REFRESH_MS);
                 }
             });

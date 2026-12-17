@@ -212,6 +212,66 @@ for (const backend of databases) {
         });
     });
 
+    describe(`the coordinator roles (${backend.name})`, () => {
+        const ROLE = {
+            acting: { centers: [ 'c1' ], stages: [ 'intake' ] },
+            id: 'nurses',
+            name: 'Intake nurses',
+            viewing: { centers: [ 'c1' ], stages: [ 'waiting', 'intake' ] }
+        };
+
+        it('keeps a role and who holds it across a restart, and takes a holding away at once', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            assert.equal(store.addCoordinatorRole(ROLE), true);
+            assert.equal(store.addCoordinatorRole({ ...ROLE, id: 'other' }), false, 'a name is taken once');
+            assert.equal(store.grantRole('12345', 'nurses'), true);
+            assert.equal(store.grantRole('99999', 'nurses'), false);
+            assert.equal(store.grantRole('12345', 'nothing'), false);
+            store.close();
+
+            const again = open();
+
+            assert.deepEqual(again.coordinatorRole('nurses'), ROLE);
+            assert.deepEqual(again.rolesOf('12345'), [ ROLE ]);
+            assert.deepEqual(again.roleHeldBy('12345', 'nurses'), ROLE);
+            assert.equal(again.revokeRole('12345', 'nurses'), true);
+            assert.equal(again.revokeRole('12345', 'nurses'), false);
+            assert.equal(again.roleHeldBy('12345', 'nurses'), undefined);
+            assert.deepEqual(again.coordinatorRoles(), [ ROLE ]);
+        });
+
+        it('drops the holdings of an account that is removed', async () => {
+            const store = (await fresh())();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            store.addCoordinatorRole(ROLE);
+            store.grantRole('12345', 'nurses');
+            store.removeCoordinatorAccount('12345');
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            assert.deepEqual(store.rolesOf('12345'), []);
+        });
+
+        it('runs the access migration once: the role goes to every account, and it is noted', async () => {
+            const open = await fresh();
+            const store = open();
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '00042' });
+            assert.equal(store.accessMigrated(), false);
+            store.migrateAccess(ROLE, T0);
+            store.close();
+
+            const again = open();
+
+            assert.equal(again.accessMigrated(), true);
+            assert.deepEqual(again.rolesOf('12345'), [ ROLE ]);
+            assert.deepEqual(again.rolesOf('00042'), [ ROLE ]);
+        });
+    });
+
     describe(`an encounter that started from an appointment (${backend.name})`, () => {
         it('keeps its time of day across a restart, and none for one without', async () => {
             const open = await fresh();

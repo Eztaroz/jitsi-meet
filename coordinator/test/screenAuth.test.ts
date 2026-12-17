@@ -48,7 +48,7 @@ function token(over: { claims?: Record<string, unknown>; kid?: string; privateKe
 
 describe('signing in to the coordinator screen', () => {
     it('accepts the hospital issuer\'s token that carries the coordinator role marker, and says who signed in', async () => {
-        assert.deepEqual(await verifyCoordinator(token(), auth, NOW), { id: 'coord-1', name: 'Coordinator C' });
+        assert.deepEqual(await verifyCoordinator(token(), auth, NOW), { expiresAt: seconds + 3600, id: 'coord-1', name: 'Coordinator C' });
     });
 
     it('refuses a token without the coordinator role marker', async () => {

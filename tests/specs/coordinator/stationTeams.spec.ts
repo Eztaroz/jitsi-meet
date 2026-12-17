@@ -4,6 +4,7 @@ import { Participant } from '../../helpers/Participant';
 import { setTestProperties } from '../../helpers/TestProperties';
 import {
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     postEncounter,
     postMove,
     postStage,
@@ -110,7 +111,7 @@ describe('Coordinator: stations as teams on the screen', () => {
         await screen.driver.url(screenUrl());
         await (await screen.driver.$('#signin-token')).setValue(generateToken({
             displayName: 'Coordinator T',
-            userClaims: { hospital_role: 'coordinator', id: `coordinator-${uuidv4()}` }
+            userClaims: { hospital_role: 'coordinator', id: coordinatorWithRole(`coordinator-${uuidv4()}`) }
         }).jwt);
         await (await screen.driver.$('#signin-submit')).click();
         await (await screen.driver.$('#board')).waitForDisplayed({ timeout: 10_000 });

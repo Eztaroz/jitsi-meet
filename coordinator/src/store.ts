@@ -10,6 +10,7 @@ import type { ITelemedAppointment } from './his.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import type { IBypassDay } from './nhso.ts';
 import { DEFAULT_PATHWAY_ID } from './pathways.ts';
+import { type ICoordinatorRole, roleOfRow } from './roles.ts';
 import { type ILayoutPart, type IStoredLayout, type LayoutPartKind, NO_LAYOUT } from './layoutStorage.ts';
 import type { ISentQuestionnaire } from './questionnaires.ts';
 import type { IEncounter, IMove, IState } from './rules.ts';
@@ -27,6 +28,9 @@ export interface IMoveRecord {
 
     /** Who asked: `system`, or a coordinator's verified identity id. */
     issuer: string;
+
+    /** The coordinator role a coordinator asked in (ADR 0030); absent for the system and for staff. */
+    role?: string;
 }
 
 /** A consultation: one stretch of a patient's room that a recorder bot records as an evidence recording (ADR 0016). */
@@ -101,10 +105,11 @@ export function coordinatorAccountOfRow(r: ICoordinatorAccountRow): ICoordinator
  * The record of a move nothing has been kept about yet.
  *
  * @param {string} issuer - Who asked: `system`, or a coordinator's verified identity id.
+ * @param {string} [role] - The coordinator role they asked in.
  * @returns {IMoveRecord}
  */
-export function newMoveRecord(issuer = 'system'): IMoveRecord {
-    return { audited: false, deadlines: {}, issuer };
+export function newMoveRecord(issuer = 'system', role?: string): IMoveRecord {
+    return { audited: false, deadlines: {}, issuer, ...role ? { role } : {} };
 }
 
 /**
@@ -182,8 +187,18 @@ export interface IStore {
      */
     acquireActive: () => boolean;
 
+    /** Whether the access migration has run (ADR 0030): every account that existed then was given its role. */
+    accessMigrated: () => boolean;
+
     /** Adds an entry to the audit log. */
     addAudit: (entry: IAuditEntry) => void;
+
+    /**
+     * Makes a coordinator role.
+     *
+     * @returns {boolean} Whether it was made: false when the id or the name is taken, which is left as it was.
+     */
+    addCoordinatorRole: (role: ICoordinatorRole) => boolean;
 
     /**
      * Lets a staff member sign in to the coordinator screen (ADR 0022).
@@ -243,6 +258,12 @@ export interface IStore {
     /** Reads every coordinator account, by staff id. */
     coordinatorAccounts: () => ICoordinatorAccount[];
 
+    /** Reads a coordinator role; undefined when there is none. */
+    coordinatorRole: (id: string) => ICoordinatorRole | undefined;
+
+    /** Reads every coordinator role, by name. */
+    coordinatorRoles: () => ICoordinatorRole[];
+
     /**
      * Deletes the telemed appointments of every day before a day, with what is kept about their reading (ADR 0026).
      *
@@ -253,8 +274,21 @@ export interface IStore {
     /** Whether this instance holds the active place now. Throws when that cannot be told. */
     holdsActive: () => boolean;
 
+    /**
+     * Gives an account a role.
+     *
+     * @returns {boolean} Whether it holds it now: false when the account or the role does not exist.
+     */
+    grantRole: (staffId: string, roleId: string) => boolean;
+
     /** Reads the layout: its parts, removed ones included, and its version; version 0 and no parts when none was saved. */
     layout: () => IStoredLayout;
+
+    /**
+     * Runs the access migration (ADR 0030) in one transaction: makes the role, if there is one, gives it to every
+     * account that exists, and notes that it was done.
+     */
+    migrateAccess: (role: ICoordinatorRole | undefined, at: Date) => void;
 
     /** Reads the saved state. */
     load: () => IState;
@@ -273,6 +307,19 @@ export interface IStore {
 
     /** Keeps an NHSO bypass day, or its cancelling: one per day (ADR 0020). */
     putBypassDay: (day: IBypassDay) => void;
+
+    /**
+     * Takes a role from an account, at once.
+     *
+     * @returns {boolean} Whether it held it.
+     */
+    revokeRole: (staffId: string, roleId: string) => boolean;
+
+    /** Reads the role an account holds, as it is now; undefined when it does not hold it, or there is no such role. */
+    roleHeldBy: (staffId: string, roleId: string) => ICoordinatorRole | undefined;
+
+    /** Reads the roles an account holds, by name. */
+    rolesOf: (staffId: string) => ICoordinatorRole[];
 
     /**
      * Stops a staff member from signing in to the coordinator screen, at once: their session token is refused from
@@ -421,7 +468,8 @@ export function moveOfRow(moveJson: string, recordJson: string): { move: IMove; 
         record: {
             audited: record.audited,
             deadlines: record.deadlines.move_arrival ? { move_arrival: new Date(record.deadlines.move_arrival) } : {},
-            issuer: record.issuer
+            issuer: record.issuer,
+            ...record.role ? { role: record.role } : {}
         }
     };
 }
@@ -464,6 +512,14 @@ export function surveyOfRow(json: string): ISurvey {
     const survey = JSON.parse(json) as ISurvey & { submittedAt: string; };
 
     return { ...survey, submittedAt: new Date(survey.submittedAt) };
+}
+
+/** A row of the `coordinator_roles` table, as either database returns it. */
+export interface IRoleRow {
+    acting: string;
+    id: string;
+    name: string;
+    viewing: string;
 }
 
 /** A row of the `layout_parts` table, as either database returns it. */
@@ -598,6 +654,20 @@ export class Store implements IStore {
             .some(c => c.name === 'administrator')) {
             this._db.exec('ALTER TABLE coordinator_accounts ADD COLUMN administrator INTEGER NOT NULL DEFAULT 0');
         }
+
+        // Coordinator roles, who holds them, and whether the access migration ran (ADR 0030).
+        this._db.exec(`CREATE TABLE IF NOT EXISTS coordinator_roles (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            viewing TEXT NOT NULL,
+            acting TEXT NOT NULL
+        )`);
+        this._db.exec(`CREATE TABLE IF NOT EXISTS coordinator_role_holders (
+            staff_id TEXT NOT NULL,
+            role_id TEXT NOT NULL,
+            PRIMARY KEY (staff_id, role_id)
+        )`);
+        this._db.exec('CREATE TABLE IF NOT EXISTS coordinator_access (id INTEGER PRIMARY KEY CHECK (id = 1), migrated_at TEXT NOT NULL)');
 
         // The layout (ADR 0029): a row for each part, removed ones kept; one row for the version.
         this._db.exec(`CREATE TABLE IF NOT EXISTS layout_parts (
@@ -958,7 +1028,126 @@ export class Store implements IStore {
      * @returns {boolean} Whether there was such an account.
      */
     removeCoordinatorAccount(staffId: string): boolean {
+        this._db.prepare('DELETE FROM coordinator_role_holders WHERE staff_id = ?').run(staffId);
+
         return Number(this._db.prepare('DELETE FROM coordinator_accounts WHERE staff_id = ?').run(staffId).changes) > 0;
+    }
+
+    /**
+     * Whether the access migration has run.
+     *
+     * @returns {boolean}
+     */
+    accessMigrated(): boolean {
+        return Boolean(this._db.prepare('SELECT 1 AS done FROM coordinator_access WHERE id = 1').get());
+    }
+
+    /**
+     * Makes a coordinator role.
+     *
+     * @param {ICoordinatorRole} role - The role.
+     * @returns {boolean} Whether it was made.
+     */
+    addCoordinatorRole(role: ICoordinatorRole): boolean {
+        return Number(this._db.prepare('INSERT OR IGNORE INTO coordinator_roles (id, name, viewing, acting) VALUES (?, ?, ?, ?)')
+            .run(role.id, role.name, JSON.stringify(role.viewing), JSON.stringify(role.acting)).changes) > 0;
+    }
+
+    /**
+     * Reads a coordinator role.
+     *
+     * @param {string} id - Its id.
+     * @returns {ICoordinatorRole|undefined}
+     */
+    coordinatorRole(id: string): ICoordinatorRole | undefined {
+        const row = this._db.prepare('SELECT * FROM coordinator_roles WHERE id = ?').get(id) as unknown as IRoleRow | undefined;
+
+        return row && roleOfRow(row);
+    }
+
+    /**
+     * Reads every coordinator role.
+     *
+     * @returns {ICoordinatorRole[]} By name.
+     */
+    coordinatorRoles(): ICoordinatorRole[] {
+        return (this._db.prepare('SELECT * FROM coordinator_roles ORDER BY name').all() as unknown as IRoleRow[]).map(roleOfRow);
+    }
+
+    /**
+     * Gives an account a role.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string} roleId - The role's id.
+     * @returns {boolean} Whether the account holds it now.
+     */
+    grantRole(staffId: string, roleId: string): boolean {
+        if (!this.coordinatorAccount(staffId) || !this.coordinatorRole(roleId)) {
+            return false;
+        }
+        this._db.prepare('INSERT OR IGNORE INTO coordinator_role_holders (staff_id, role_id) VALUES (?, ?)').run(staffId, roleId);
+
+        return true;
+    }
+
+    /**
+     * Runs the access migration.
+     *
+     * @param {ICoordinatorRole|undefined} role - The role every account is given.
+     * @param {Date} at - When.
+     * @returns {void}
+     */
+    migrateAccess(role: ICoordinatorRole | undefined, at: Date): void {
+        this._db.exec('BEGIN');
+        try {
+            if (role) {
+                this.addCoordinatorRole(role);
+                this._db.prepare('INSERT OR IGNORE INTO coordinator_role_holders (staff_id, role_id) '
+                    + 'SELECT staff_id, ? FROM coordinator_accounts').run(role.id);
+            }
+            this._db.prepare('INSERT OR REPLACE INTO coordinator_access (id, migrated_at) VALUES (1, ?)').run(at.toISOString());
+            this._db.exec('COMMIT');
+        } catch (error) {
+            this._db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+
+    /**
+     * Takes a role from an account.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string} roleId - The role's id.
+     * @returns {boolean} Whether it held it.
+     */
+    revokeRole(staffId: string, roleId: string): boolean {
+        return Number(this._db.prepare('DELETE FROM coordinator_role_holders WHERE staff_id = ? AND role_id = ?')
+            .run(staffId, roleId).changes) > 0;
+    }
+
+    /**
+     * Reads the role an account holds.
+     *
+     * @param {string} staffId - The staff id.
+     * @param {string} roleId - The role's id.
+     * @returns {ICoordinatorRole|undefined}
+     */
+    roleHeldBy(staffId: string, roleId: string): ICoordinatorRole | undefined {
+        const row = this._db.prepare('SELECT r.* FROM coordinator_roles r JOIN coordinator_role_holders h ON h.role_id = r.id '
+            + 'WHERE h.staff_id = ? AND r.id = ?').get(staffId, roleId) as unknown as IRoleRow | undefined;
+
+        return row && roleOfRow(row);
+    }
+
+    /**
+     * Reads the roles an account holds.
+     *
+     * @param {string} staffId - The staff id.
+     * @returns {ICoordinatorRole[]} By name.
+     */
+    rolesOf(staffId: string): ICoordinatorRole[] {
+        return (this._db.prepare('SELECT r.* FROM coordinator_roles r JOIN coordinator_role_holders h ON h.role_id = r.id '
+            + 'WHERE h.staff_id = ? ORDER BY r.name').all(staffId) as unknown as IRoleRow[]).map(roleOfRow);
     }
 
     /**

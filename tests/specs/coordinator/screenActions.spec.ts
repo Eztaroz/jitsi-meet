@@ -5,6 +5,7 @@ import { setTestProperties } from '../../helpers/TestProperties';
 import {
     clickInPanel,
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     getAudit,
     getExamination,
     getQuestionnaires,
@@ -71,7 +72,10 @@ describe('Coordinator: acting from the screen', () => {
     async function openScreen(browser: Participant, who: { id: string; name: string; }) {
         await browser.driver.url(screenUrl());
         await (await browser.driver.$('#signin-token')).setValue(
-            generateToken({ displayName: who.name, userClaims: { hospital_role: 'coordinator', id: who.id } }).jwt);
+            generateToken({
+                displayName: who.name,
+                userClaims: { hospital_role: 'coordinator', id: coordinatorWithRole(who.id) }
+            }).jwt);
         await (await browser.driver.$('#signin-submit')).click();
         await (await browser.driver.$('#board')).waitForDisplayed({ timeout: 10_000 });
     }

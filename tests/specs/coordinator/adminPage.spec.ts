@@ -5,6 +5,7 @@ import { setTestProperties } from '../../helpers/TestProperties';
 import {
     accountsCommand,
     coordinatorUnavailableReason,
+    coordinatorWithRole,
     offersSso,
     screenUrl,
     sessionTokenOf
@@ -55,6 +56,10 @@ describe('Coordinator: the admin page', () => {
 
         accountsCommand('add', administrator, 'ผู้ดูแล ทดสอบ');
         accountsCommand('add', plain, 'ผู้ประสานงาน ทดสอบ');
+
+        // The screen opens on a role: each account holds the one role the access migration gives.
+        coordinatorWithRole(administrator);
+        coordinatorWithRole(plain);
         expect(accountsCommand('admin', administrator)).toContain('is now an administrator');
 
         screen = await joinMuc({ name: 'p1', token: generateToken({ displayName: 'x' }) }, { roomName: `scratch-${uuidv4()}` });

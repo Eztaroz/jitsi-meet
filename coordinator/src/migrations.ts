@@ -177,6 +177,33 @@ export const MIGRATIONS: IMigration[] = [
                 version INT NOT NULL
             ) ${TABLE}`
         ]
+    },
+    {
+        id: 10,
+        name: 'coordinator roles, who holds them, and whether the access migration ran (ADR 0030)',
+        statements: [
+            // Viewing and Acting are JSON text: a list of centers and a list of stage ids each.
+            `CREATE TABLE coordinator_roles (
+                id VARCHAR(255) NOT NULL PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                viewing LONGTEXT NOT NULL,
+                acting LONGTEXT NOT NULL,
+                UNIQUE KEY coordinator_roles_name (name)
+            ) ${TABLE}`,
+            `CREATE TABLE coordinator_role_holders (
+                staff_id VARCHAR(64) NOT NULL,
+                role_id VARCHAR(255) NOT NULL,
+                PRIMARY KEY (staff_id, role_id),
+                KEY coordinator_role_holders_role (role_id)
+            ) ${TABLE}`,
+
+            // The accounts that exist are given their role by the service when it starts, from the layout then in the
+            // database (the seeding command runs first, ADR 0029); this row says it was done.
+            `CREATE TABLE coordinator_access (
+                id INT NOT NULL PRIMARY KEY,
+                migrated_at VARCHAR(30) NOT NULL
+            ) ${TABLE}`
+        ]
     }
 ];
 
