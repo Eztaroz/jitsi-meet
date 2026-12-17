@@ -42,7 +42,7 @@ ADMIN_FILES['/admin/admin.js'] = {
 };
 
 /** The kinds of audit entries the History tab lists: the changes administrators and the command line make. */
-const HISTORY_KINDS: IAuditEntry['kind'][] = [ 'account', 'role_change' ];
+const HISTORY_KINDS: IAuditEntry['kind'][] = [ 'account', 'layout', 'role_change' ];
 
 /** How many entries the History tab reads, newest first. */
 const HISTORY_LIMIT = 500;
@@ -427,7 +427,7 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         }
         if (route === '/history' && req.method === 'GET') {
             send(res, 200, {
-                entries: sso.accounts.audit(HISTORY_LIMIT).filter(e => HISTORY_KINDS.includes(e.kind)).map(historyEntry)
+                entries: sso.accounts.audit(HISTORY_LIMIT, HISTORY_KINDS).map(historyEntry)
             });
 
             return;
@@ -598,7 +598,7 @@ export function createAdminRoutes({ layout = () => ({ centers: [], stages: [] })
         const target = accountRoute ? decodeURIComponent(accountRoute[1] ?? '') : '';
 
         if (route === '/accounts' && req.method === 'GET') {
-            const entries = accounts.audit(ACCOUNT_AUDIT_LIMIT).filter(e => e.kind === 'account');
+            const entries = accounts.audit(ACCOUNT_AUDIT_LIMIT, [ 'account' ]);
             const lastChange = new Map<string, ReturnType<typeof historyEntry>>();
 
             for (const entry of entries) {
@@ -757,7 +757,7 @@ function accountDetail(store: AdminStore, staffId: string) {
         return undefined;
     }
 
-    const history = store.audit(ACCOUNT_AUDIT_LIMIT).filter(e => e.kind === 'account' && e.target === staffId)
+    const history = store.audit(ACCOUNT_AUDIT_LIMIT, [ 'account' ]).filter(e => e.target === staffId)
         .map(historyEntry);
 
     return { ...accountBody(account, store.rolesOf(staffId), history[0]), history };

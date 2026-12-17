@@ -221,8 +221,8 @@ export interface IStore {
      */
     apply: (changes: StoreChange[]) => void;
 
-    /** Reads the newest audit entries, the newest first. */
-    audit: (limit: number) => IAuditEntry[];
+    /** Reads the newest audit entries, the newest first; with `kinds`, the newest of those kinds only. */
+    audit: (limit: number, kinds?: IAuditEntry['kind'][]) => IAuditEntry[];
 
     /** Reads the NHSO bypass days from one day to another, both included, cancelled ones too, the earliest first. */
     bypassDays: (from: string, to: string) => IBypassDay[];
@@ -488,6 +488,24 @@ export function moveOfRow(moveJson: string, recordJson: string): { move: IMove; 
             issuer: record.issuer,
             ...record.role ? { role: record.role } : {}
         }
+    };
+}
+
+/**
+ * The `WHERE` of a read of the audit log by kind. An entry is kept as JSON, so the kind is matched in the text, which
+ * both stores understand; the caller keeps only entries whose kind is exactly one asked for.
+ *
+ * @param {string[]} [kinds] - The kinds; every kind when not given.
+ * @returns {Object} The clause, empty for every kind, and its parameters.
+ */
+export function auditKindFilter(kinds?: string[]): { params: string[]; where: string; } {
+    if (!kinds) {
+        return { params: [], where: '' };
+    }
+
+    return {
+        params: kinds.map(kind => `%"kind":"${kind}"%`),
+        where: kinds.length ? `WHERE ${kinds.map(() => 'entry LIKE ?').join(' OR ')}` : 'WHERE 1 = 0'
     };
 }
 
@@ -957,12 +975,15 @@ export class Store implements IStore {
      * Reads the newest audit entries.
      *
      * @param {number} limit - How many.
+     * @param {IAuditEntry['kind'][]} [kinds] - Only entries of these kinds, chosen before the limit.
      * @returns {IAuditEntry[]} The newest first.
      */
-    audit(limit: number): IAuditEntry[] {
-        const rows = this._db.prepare('SELECT entry FROM audit ORDER BY at DESC, id DESC LIMIT ?').all(limit) as { entry: string; }[];
+    audit(limit: number, kinds?: IAuditEntry['kind'][]): IAuditEntry[] {
+        const { params, where } = auditKindFilter(kinds);
+        const rows = this._db.prepare(`SELECT entry FROM audit ${where} ORDER BY at DESC, id DESC LIMIT ?`)
+            .all(...params, limit) as { entry: string; }[];
 
-        return rows.map(r => auditOfRow(r.entry));
+        return rows.map(r => auditOfRow(r.entry)).filter(e => !kinds || kinds.includes(e.kind));
     }
 
     /**

@@ -3,13 +3,19 @@
 (() => {
     const TOKEN_KEY = 'coordinator-token';
 
-    /** What the History tab keeps of an audit entry of an account or of a role. */
+    /** What the History tab keeps of a part of the layout in an audit entry. */
+    interface ILayoutPartState {
+        data: unknown;
+        name?: string;
+    }
+
+    /** What the History tab keeps of an audit entry of an account, of a role or of the layout. */
     interface IHistoryEntry {
-        action: 'add' | 'admin' | 'create' | 'delete' | 'grant' | 'remove' | 'revoke' | 'unadmin' | 'update';
-        after: IAccountState | IRoleState | null;
+        action: 'add' | 'admin' | 'change' | 'create' | 'delete' | 'grant' | 'remove' | 'revoke' | 'seed' | 'unadmin' | 'update';
+        after: IAccountState | ILayoutPartState | IRoleState | null;
         at: string;
-        before: IAccountState | IRoleState | null;
-        kind: 'account' | 'role_change';
+        before: IAccountState | ILayoutPartState | IRoleState | null;
+        kind: 'account' | 'layout' | 'role_change';
         target: string;
         who: string;
     }
@@ -84,7 +90,7 @@
     };
 
     /** What each change of an account says it did. */
-    const ACTIONS: Record<IHistoryEntry['action'], string> = {
+    const ACTIONS: Partial<Record<IHistoryEntry['action'], string>> = {
         add: 'เพิ่มบัญชี',
         admin: 'ตั้งเป็นผู้ดูแลระบบ',
         create: 'สร้างบทบาท',
@@ -94,6 +100,14 @@
         revoke: 'ถอนบทบาทจากบัญชี',
         unadmin: 'ถอนสิทธิ์ผู้ดูแลระบบ',
         update: 'แก้บทบาท'
+    };
+
+    /** What each change of the layout says it did; its `add` and `remove` are not an account's. */
+    const LAYOUT_ACTIONS: Partial<Record<IHistoryEntry['action'], string>> = {
+        add: 'เพิ่มส่วนของผังห้อง',
+        change: 'แก้ส่วนของผังห้อง',
+        remove: 'ลบส่วนของผังห้อง',
+        seed: 'ตั้งผังห้องจากไฟล์'
     };
 
     /** Why adding, switching or removing an account is refused, in words. */
@@ -189,9 +203,12 @@
      * @param {IAccountState|IRoleState|null} state - What it was; nothing when it did not exist.
      * @returns {string}
      */
-    function describeState(state: IAccountState | IRoleState | null): string {
+    function describeState(state: IAccountState | ILayoutPartState | IRoleState | null): string {
         if (!state) {
             return '—';
+        }
+        if ('data' in state) {
+            return state.name ?? '—';
         }
         if ('viewing' in state) {
             return `${state.name} · เห็น: ${scopeWords(state.viewing)} · ทำได้: ${scopeWords(state.acting)} · `
@@ -241,7 +258,7 @@
                 tr.append(
                     cell(new Date(entry.at).toLocaleString('th-TH'), 'when'),
                     cell(whoName(entry.who), 'who'),
-                    cell(`${ACTIONS[entry.action] ?? entry.action} ${entry.kind === 'role_change' ? roleNameOf(entry) : entry.target}`, 'what'),
+                    cell(`${(entry.kind === 'layout' ? LAYOUT_ACTIONS : ACTIONS)[entry.action] ?? entry.action} ${entry.kind === 'role_change' ? roleNameOf(entry) : entry.target ?? ''}`, 'what'),
                     cell(describeState(entry.before), 'state'),
                     cell(describeState(entry.after), 'state')
                 );

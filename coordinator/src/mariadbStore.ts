@@ -26,6 +26,7 @@ import {
     type ITelemedDay,
     type ITelemedReadRow,
     LAYOUT_PART_COLUMNS,
+    auditKindFilter,
     auditOfRow,
     bypassDayOfRow,
     consultationOfRow,
@@ -323,11 +324,14 @@ export class MariaDbStore implements IStore {
      * Reads the newest audit entries.
      *
      * @param {number} limit - How many.
+     * @param {IAuditEntry['kind'][]} [kinds] - Only entries of these kinds, chosen before the limit.
      * @returns {IAuditEntry[]} The newest first.
      */
-    audit(limit: number): IAuditEntry[] {
-        return this._client.select<{ entry: string; }>('SELECT entry FROM audit ORDER BY at DESC, id DESC LIMIT ?', [ limit ])
-            .map(r => auditOfRow(r.entry));
+    audit(limit: number, kinds?: IAuditEntry['kind'][]): IAuditEntry[] {
+        const { params, where } = auditKindFilter(kinds);
+
+        return this._client.select<{ entry: string; }>(`SELECT entry FROM audit ${where} ORDER BY at DESC, id DESC LIMIT ?`,
+            [ ...params, limit ]).map(r => auditOfRow(r.entry)).filter(e => !kinds || kinds.includes(e.kind));
     }
 
     /**

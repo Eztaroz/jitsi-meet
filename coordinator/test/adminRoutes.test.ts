@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { runCoordinatorAccounts } from '../src/coordinatorAccounts.ts';
 import { createAdminRoutes } from '../src/adminRoutes.ts';
+import { layoutChangeEntry } from '../src/audit.ts';
 import { HttpError } from '../src/http.ts';
 import { signToken } from '../src/jwt.ts';
 import { sessionKeyFrom, signSession } from '../src/screenSession.ts';
@@ -179,6 +180,41 @@ describe('the admin page and its API', () => {
             }
         ]);
         assert.ok(entries.every(e => e.action));
+    });
+
+    describe('what History and the accounts read of the audit log', () => {
+        /** Fills the log with staff's actions newer than anything the administrators did. */
+        const flood = (count: number) => {
+            for (let i = 0; i < count; i++) {
+                store.addAudit({ at: new Date(clock + 1000 + i), encounterId: `e${i}`, issuer: 's', kind: 'call_next', outcome: 'ok' });
+            }
+        };
+
+        it('lists the administrators\' changes however many staff actions came after them', async () => {
+            flood(5200);
+
+            const { entries } = await (await ask('/history', session('admin-1'))).json() as { entries: { target?: string; }[]; };
+
+            assert.ok(entries.some(e => e.target === 'plain-1'), 'the account added at the start is still in History');
+        });
+
+        it('lists layout changes in History', async () => {
+            store.addAudit(layoutChangeEntry({
+                action: 'add', after: { data: {}, name: 'x' }, at: new Date(clock + 500), before: null, issuer: 'admin-1', target: 'center:c9', version: 2
+            }));
+
+            const { entries } = await (await ask('/history', session('admin-1'))).json() as { entries: { kind: string; }[]; };
+
+            assert.ok(entries.some(e => e.kind === 'layout'));
+        });
+
+        it('still shows an account\'s last change and own history after many staff actions', async () => {
+            flood(5200);
+
+            const one = await (await ask('/accounts/plain-1', session('admin-1'))).json() as { history: unknown[]; lastChange?: unknown; };
+
+            assert.equal(one.history.length, 1);
+        });
     });
 
     describe('accounts', () => {
