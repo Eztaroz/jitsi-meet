@@ -123,6 +123,28 @@ for (const backend of databases) {
         });
     });
 
+    describe(`who marked an encounter done (${backend.name})`, () => {
+        it('keeps doneBy across a restart, and not once it is reopened', async () => {
+            const open = await fresh();
+            const started = step(initialState(), { at: T0, hn: 'A', type: 'start_encounter' });
+            const id = started.encounter?.id as string;
+            const done = step(started.state, { at: new Date(T0.getTime() + 60_000), encounterId: id, issuer: 'coord-1', stage: 'done', type: 'change_stage' });
+            const store = open();
+
+            store.apply(done.state.encounters.map(encounter => ({ encounter, kind: 'encounter' as const })));
+            store.close();
+            assert.equal(open().load().encounters[0].doneBy, 'coord-1');
+
+            const reopened = step(done.state, { at: new Date(T0.getTime() + 120_000), encounterId: id, type: 'reopen_encounter' });
+            const again = open();
+
+            again.apply(reopened.state.encounters.map(encounter => ({ encounter, kind: 'encounter' as const })));
+            again.close();
+            assert.deepEqual(open().load().encounters, reopened.state.encounters);
+            assert.equal('doneBy' in open().load().encounters[0], false);
+        });
+    });
+
     describe(`the coordinator accounts (${backend.name})`, () => {
         it('keeps who may sign in to the screen, across a restart, and adds each staff id once', async () => {
             const open = await fresh();

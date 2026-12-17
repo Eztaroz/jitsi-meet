@@ -141,6 +141,13 @@ export const MIGRATIONS: IMigration[] = [
                 failed TINYINT NOT NULL
             ) ${TABLE}`
         ]
+    },
+    {
+        id: 7,
+        name: 'who marked an encounter done, kept until it is reopened (ADR 0032)',
+        statements: [
+            'ALTER TABLE encounters ADD COLUMN done_by VARCHAR(255) NULL'
+        ]
     }
 ];
 
