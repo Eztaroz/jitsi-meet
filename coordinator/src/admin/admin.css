@@ -57,6 +57,40 @@ button.danger { background: var(--danger); border-color: var(--danger); color: #
 button.danger-outline { background: transparent; border-color: var(--danger); color: var(--danger); }
 button.danger-outline[disabled] { opacity: .45; }
 
+/* The Layout tab: a center at a time, every edit in a draft (yellow changed, green new, red to remove). */
+.form-ok { background: var(--surface-2); border-radius: var(--radius-sm); margin: 0 0 .75rem; padding: .5rem .75rem; }
+.muted { color: var(--muted); }
+.layout-grid { display: grid; gap: 1rem; grid-template-columns: 14rem 1fr; padding-bottom: 5rem; }
+#layout-centers { display: grid; align-content: start; gap: .35rem; }
+#layout-centers button { text-align: left; }
+#layout-centers button[aria-current='true'] { border-color: var(--accent); font-weight: 600; }
+#layout-centers details { margin-top: .5rem; }
+.lay-head { align-items: end; display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: 1rem; }
+.lay-head label { display: grid; font-size: .9rem; gap: .25rem; }
+.lay-head .locked, td .locked { color: var(--muted); font-variant-numeric: tabular-nums; }
+.lay-table { border-collapse: collapse; margin-bottom: .5rem; width: 100%; }
+.lay-table th, .lay-table td { border-bottom: 1px solid var(--line); padding: .35rem .5rem; text-align: left; vertical-align: top; }
+.lay-table th { color: var(--muted); font-size: .88rem; font-weight: 600; }
+.lay-table .changed, .lay-head .changed { background: #fff3c4; }
+.lay-table tr.new td { background: #e3f5e1; }
+.lay-table tr.removing td { background: #fde4e4; text-decoration: line-through; }
+.lay-table tr.removing td:last-child { text-decoration: none; }
+.lay-table tr.gone td { color: var(--muted); text-decoration: line-through; }
+.lay-table .stage-pick { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+.lay-table .stage-pick label { align-items: center; display: inline-flex; gap: .25rem; }
+.lay-section { align-items: center; display: flex; justify-content: space-between; margin: 1rem 0 .35rem; }
+.lay-section h3 { font-size: 1rem; margin: 0; }
+.draftbar { align-items: center; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); bottom: 1rem; box-shadow: var(--shadow-lg); display: flex; gap: .75rem; left: 50%; padding: .6rem 1rem; position: fixed; transform: translateX(-50%); width: min(60rem, 94vw); z-index: 15; }
+.draftbar[hidden] { display: none; }
+.draftbar.dirty { border-color: #e2b600; box-shadow: 0 0 0 3px #fff3c4, var(--shadow-lg); }
+.draftbar #layout-count { flex: 1; font-weight: 600; }
+.drawer.wide { width: min(40rem, 100vw); }
+.changes { display: grid; gap: .35rem; list-style: none; margin: 0; padding: 0; }
+.changes li { border-bottom: 1px solid var(--line); padding-bottom: .35rem; }
+.changes li.both { background: #fff3c4; }
+.refusals { background: var(--danger-soft); border-radius: var(--radius-sm); color: var(--danger); padding: .5rem .75rem; }
+.refusals ul { margin: .25rem 0 0; padding-left: 1.2rem; }
+.two-sides { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
 /* The Roles tab. */
 #roles-table { border-collapse: collapse; width: 100%; }
 #roles-table th, #roles-table td { border-bottom: 1px solid var(--line); padding: .5rem .75rem; text-align: left; vertical-align: top; }

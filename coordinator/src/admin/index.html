@@ -167,8 +167,48 @@
             </form>
         </section>
         <section id="panel-layout" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-layout" hidden>
-            <h2>ผัง</h2>
-            <p class="coming">ส่วนนี้กำลังจะมา</p>
+            <div class="section-head">
+                <h2>ผัง</h2>
+                <button id="layout-reload" type="button" class="secondary">โหลดผังใหม่</button>
+            </div>
+            <p id="layout-error" class="form-error" role="alert" hidden></p>
+            <p id="layout-ok" class="form-ok" role="status" hidden></p>
+            <div id="layout-grid" class="layout-grid" hidden>
+                <nav id="layout-centers" aria-label="ศูนย์"></nav>
+                <div id="layout-center"></div>
+            </div>
+            <div id="layout-foot" class="draftbar" hidden>
+                <span id="layout-count"></span>
+                <span id="layout-version" class="muted"></span>
+                <button id="layout-discard" type="button" class="secondary">ทิ้งร่าง</button>
+                <button id="layout-review-open" type="button">ดูการเปลี่ยนและบันทึก</button>
+            </div>
+            <aside id="layout-review" class="drawer wide" role="dialog" aria-labelledby="layout-review-title" hidden>
+                <div class="drawer-head">
+                    <h2 id="layout-review-title">ตรวจการเปลี่ยนแปลงก่อนบันทึก</h2>
+                    <button id="layout-review-close" type="button" class="ghost" aria-label="ปิด">&times;</button>
+                </div>
+                <ul id="layout-changes" class="changes"></ul>
+                <div id="layout-refusals" class="refusals" role="alert" hidden></div>
+                <div class="drawer-foot">
+                    <button id="layout-save" type="button">บันทึก</button>
+                    <button id="layout-review-back" type="button" class="secondary">กลับไปแก้</button>
+                </div>
+            </aside>
+            <aside id="layout-conflict" class="drawer wide" role="dialog" aria-labelledby="layout-conflict-title" hidden>
+                <div class="drawer-head">
+                    <h2 id="layout-conflict-title">มีผู้ดูแลระบบอีกคนบันทึกผังไปก่อนแล้ว</h2>
+                </div>
+                <p id="layout-conflict-text"></p>
+                <div class="two-sides">
+                    <div><h3>ผู้ดูแลอีกคนเปลี่ยน</h3><ul id="layout-theirs" class="changes"></ul></div>
+                    <div><h3>ร่างของคุณเปลี่ยน</h3><ul id="layout-mine" class="changes"></ul></div>
+                </div>
+                <div class="drawer-foot">
+                    <button id="layout-rebase" type="button">ย้ายร่างของฉันไปบนผังใหม่</button>
+                    <button id="layout-conflict-discard" type="button" class="secondary">ทิ้งร่าง โหลดผังใหม่</button>
+                </div>
+            </aside>
         </section>
 
         <section id="panel-history" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-history" hidden>
