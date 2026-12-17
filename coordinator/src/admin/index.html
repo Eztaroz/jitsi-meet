@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="th">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>จัดการระบบ</title>
+    <!-- The screen's own styles, for the same look; the page loads nothing but its own files. -->
+    <link rel="stylesheet" href="screen/screen.css">
+    <link rel="stylesheet" href="admin/admin.css">
+</head>
+<body>
+    <svg class="sprite" aria-hidden="true" focusable="false">
+        <symbol id="i-logo" viewBox="0 0 24 24"><rect width="24" height="24" rx="7" fill="currentColor" stroke="none"/><path d="M12 6.5v11M6.5 12h11" stroke="#fff" stroke-width="2.6"/></symbol>
+        <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+        <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4M12 17h.01"/></symbol>
+        <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="5"/><path d="m11 12 9.5-9.5M17 5l3 3M14.5 8.5l2 2"/></symbol>
+    </svg>
+
+    <header class="topbar">
+        <div class="brand">
+            <svg class="brand-mark" aria-hidden="true" focusable="false"><use href="#i-logo"/></svg>
+            <div>
+                <h1>จัดการระบบ</h1>
+                <p class="tagline">บัญชี บทบาท และผังของหน้าจอผู้ประสานงาน</p>
+            </div>
+        </div>
+        <div id="head" hidden>
+            <div id="who">
+                <span class="user">
+                    <span id="who-avatar" class="avatar" aria-hidden="true"></span>
+                    <span id="who-name"></span>
+                </span>
+                <button id="sign-out" type="button" class="ghost" title="ออกจากระบบ" aria-label="ออกจากระบบ">
+                    <svg class="i" aria-hidden="true" focusable="false"><use href="#i-logout"/></svg>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Shown when the page cannot be used: no session, not an administrator, or an expired one. -->
+    <main id="refused" hidden>
+        <div class="panel">
+            <div class="signin-mark"><svg class="i" aria-hidden="true" focusable="false"><use href="#i-key"/></svg></div>
+            <h2 id="refused-title">เข้าหน้านี้ไม่ได้</h2>
+            <p id="refused-text" role="alert"></p>
+            <a id="refused-link" class="signin-button" href="screen">ไปที่หน้าจอผู้ประสานงาน</a>
+        </div>
+    </main>
+
+    <main id="admin" hidden>
+        <div id="tabs" class="segmented" role="tablist" aria-label="หมวดของการจัดการระบบ">
+            <button type="button" role="tab" id="tab-accounts" data-tab="accounts" aria-selected="false" aria-controls="panel-accounts">บัญชี</button>
+            <button type="button" role="tab" id="tab-roles" data-tab="roles" aria-selected="false" aria-controls="panel-roles">บทบาท</button>
+            <button type="button" role="tab" id="tab-layout" data-tab="layout" aria-selected="false" aria-controls="panel-layout">ผัง</button>
+            <button type="button" role="tab" id="tab-history" data-tab="history" aria-selected="true" aria-controls="panel-history">ประวัติ</button>
+        </div>
+
+        <section id="panel-accounts" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-accounts" hidden>
+            <h2>บัญชี</h2>
+            <p class="coming">ส่วนนี้กำลังจะมา</p>
+        </section>
+        <section id="panel-roles" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-roles" hidden>
+            <h2>บทบาท</h2>
+            <p class="coming">ส่วนนี้กำลังจะมา</p>
+        </section>
+        <section id="panel-layout" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-layout" hidden>
+            <h2>ผัง</h2>
+            <p class="coming">ส่วนนี้กำลังจะมา</p>
+        </section>
+
+        <section id="panel-history" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-history">
+            <div class="section-head">
+                <h2>ประวัติการเปลี่ยนแปลง</h2>
+                <button id="history-reload" type="button" class="secondary">โหลดใหม่</button>
+            </div>
+            <p id="history-error" role="alert" hidden></p>
+            <div class="table-wrap">
+                <table id="history-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">เมื่อ</th>
+                            <th scope="col">ใคร</th>
+                            <th scope="col">ทำอะไร</th>
+                            <th scope="col">ก่อน</th>
+                            <th scope="col">หลัง</th>
+                        </tr>
+                    </thead>
+                    <tbody id="history-rows"></tbody>
+                </table>
+            </div>
+            <p id="history-none" class="empty" hidden>ยังไม่มีการเปลี่ยนแปลง</p>
+        </section>
+    </main>
+
+    <script type="module" src="admin/admin.js"></script>
+</body>
+</html>

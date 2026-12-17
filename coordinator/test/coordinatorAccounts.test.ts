@@ -47,4 +47,77 @@ describe('the command that keeps the coordinator accounts', () => {
         }
         assert.deepEqual(s.coordinatorAccounts(), []);
     });
+
+    describe('administrators', () => {
+        const entries = (s: Store) => s.audit(50).filter(e => e.kind === 'account');
+
+        it('makes an account an administrator and takes the flag away, and lists who administers', () => {
+            const s = open();
+
+            runCoordinatorAccounts(s, [ 'add', '12345', 'สมชาย' ], T0);
+            runCoordinatorAccounts(s, [ 'add', '00042' ], T0);
+            assert.equal(s.coordinatorAccount('12345')?.administrator, undefined);
+            assert.deepEqual(runCoordinatorAccounts(s, [ 'admin', '12345' ], T0),
+                { ok: true, text: '12345 is now an administrator.\n' });
+            assert.equal(s.coordinatorAccount('12345')?.administrator, true);
+            assert.match(runCoordinatorAccounts(s, [ 'list' ]).text, /^00042\t-\t.*\n12345\tสมชาย\t.*\tadministrator\n$/u);
+            assert.deepEqual(runCoordinatorAccounts(s, [ 'admin', '12345' ], T0),
+                { ok: true, text: '12345 is already an administrator; nothing changed.\n' });
+            assert.deepEqual(runCoordinatorAccounts(s, [ 'unadmin', '12345' ], T0).ok, true);
+            assert.equal(s.coordinatorAccount('12345')?.administrator, undefined);
+        });
+
+        it('fails for a staff id with no account', () => {
+            const s = open();
+
+            assert.equal(runCoordinatorAccounts(s, [ 'admin', '99999' ], T0).ok, false);
+            assert.equal(runCoordinatorAccounts(s, [ 'unadmin', '99999' ], T0).ok, false);
+            assert.deepEqual(entries(s), []);
+        });
+
+        it('warns when it leaves no administrator, and still does it', () => {
+            const s = open();
+
+            runCoordinatorAccounts(s, [ 'add', '1' ], T0);
+            runCoordinatorAccounts(s, [ 'add', '2' ], T0);
+            runCoordinatorAccounts(s, [ 'admin', '1' ], T0);
+            runCoordinatorAccounts(s, [ 'admin', '2' ], T0);
+
+            assert.doesNotMatch(runCoordinatorAccounts(s, [ 'unadmin', '1' ], T0).text, /Warning/u);
+
+            const last = runCoordinatorAccounts(s, [ 'unadmin', '2' ], T0);
+
+            assert.equal(last.ok, true);
+            assert.match(last.text, /Warning: no administrator is left/u);
+            assert.equal(s.coordinatorAccount('2')?.administrator, undefined);
+
+            // Removing the last administrator leaves none as well.
+            runCoordinatorAccounts(s, [ 'admin', '2' ], T0);
+            assert.match(runCoordinatorAccounts(s, [ 'remove', '2' ], T0).text, /Warning: no administrator is left/u);
+            assert.equal(s.coordinatorAccount('2'), undefined);
+        });
+
+        it('audits add, remove, admin and unadmin as the command line, with before and after', () => {
+            const s = open();
+            const at = (minutes: number) => new Date(T0.getTime() + (minutes * 60_000));
+
+            runCoordinatorAccounts(s, [ 'add', '12345', 'สมชาย' ], at(0));
+            runCoordinatorAccounts(s, [ 'admin', '12345' ], at(1));
+            runCoordinatorAccounts(s, [ 'unadmin', '12345' ], at(2));
+            runCoordinatorAccounts(s, [ 'remove', '12345' ], at(3));
+
+            // What changed nothing is not an entry.
+            runCoordinatorAccounts(s, [ 'add', '12345' ], at(4));
+            runCoordinatorAccounts(s, [ 'add', '12345' ], at(5));
+            runCoordinatorAccounts(s, [ 'unadmin', '12345' ], at(6));
+
+            assert.deepEqual(entries(s).filter(e => e.at < at(4)).map(e => [ e.action, e.issuer, e.target, e.before, e.after ]), [
+                [ 'remove', 'command-line', '12345', { administrator: false, name: 'สมชาย' }, null ],
+                [ 'unadmin', 'command-line', '12345', { administrator: true, name: 'สมชาย' }, { administrator: false, name: 'สมชาย' } ],
+                [ 'admin', 'command-line', '12345', { administrator: false, name: 'สมชาย' }, { administrator: true, name: 'สมชาย' } ],
+                [ 'add', 'command-line', '12345', null, { administrator: false, name: 'สมชาย' } ]
+            ]);
+            assert.equal(entries(s).filter(e => e.at >= at(4)).length, 1);
+        });
+    });
 });

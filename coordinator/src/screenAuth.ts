@@ -37,6 +37,9 @@ export interface ICoordinatorAuth {
 
 /** Who signed in. */
 export interface ICoordinator {
+
+    /** Set only when the account administers, and only for a session of AuthMedPSU's sign-in (ADR 0030). */
+    administrator?: boolean;
     id: string;
     name?: string;
 }

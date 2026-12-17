@@ -252,7 +252,11 @@ AuthMedPSU says who someone is, not that they are a coordinator, so the service 
 docker exec <the coordinator container> node --disable-warning=ExperimentalWarning src/coordinatorAccountsMain.ts add 12345 "<name>"
 docker exec <the coordinator container> node --disable-warning=ExperimentalWarning src/coordinatorAccountsMain.ts list
 docker exec <the coordinator container> node --disable-warning=ExperimentalWarning src/coordinatorAccountsMain.ts remove 12345
+docker exec <the coordinator container> node --disable-warning=ExperimentalWarning src/coordinatorAccountsMain.ts admin 12345
+docker exec <the coordinator container> node --disable-warning=ExperimentalWarning src/coordinatorAccountsMain.ts unadmin 12345
 ```
+
+`admin` and `unadmin` set and clear the administrator flag (ADR 0030): an administrator opens the admin page, `https://<deployment>/coordinator/admin`, from the "จัดการระบบ" button in the screen's header. Accounts that exist are not administrators, so make the first one with `admin`. The command always works; it warns when a `remove` or `unadmin` leaves no administrator. Its changes (`add`, `remove`, `admin`, `unadmin`) go to the audit log named `command-line`, and the admin page's History tab lists them. The admin API (`/admin/api/`) takes only the service's session token of an administrator and asks the database at every request: any other token, the hospital issuer's included, is refused `403` `not_an_administrator`.
 
 The name is optional: each sign-in replaces it with AuthMedPSU's. `list` also says when each last signed in. A removed coordinator's session is refused from their next request (`403` `not_a_coordinator`).
 

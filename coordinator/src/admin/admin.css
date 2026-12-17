@@ -1,0 +1,21 @@
+/* The admin page, on the screen's styles (screen/screen.css). */
+#refused { display: grid; margin: 0 auto; max-width: 480px; padding-top: 10vh; }
+#refused .panel { box-shadow: var(--shadow-lg); padding: 32px 28px 28px; }
+#refused h2 { font-size: 1.3rem; margin-bottom: 12px; }
+#refused p { color: var(--muted); margin: 0 0 20px; }
+
+#tabs { margin-bottom: 1rem; }
+.tab-panel { padding: 1.1rem 1.25rem; }
+.tab-panel h2 { font-size: 1.1rem; }
+.coming { color: var(--muted); margin: .75rem 0 0; }
+.section-head { align-items: center; display: flex; gap: 1rem; justify-content: space-between; margin-bottom: .75rem; }
+
+.table-wrap { overflow-x: auto; }
+#history-table { border-collapse: collapse; width: 100%; }
+#history-table th, #history-table td { border-bottom: 1px solid var(--line); padding: .5rem .75rem; text-align: left; vertical-align: top; }
+#history-table th { color: var(--muted); font-size: .88rem; font-weight: 600; white-space: nowrap; }
+#history-table td.when { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#history-table td.who, #history-table td.what { white-space: nowrap; }
+#history-table .state { color: var(--muted); font-size: .92rem; }
+#history-error { background: var(--danger-soft); border-radius: var(--radius-sm); color: var(--danger); margin: 0 0 .75rem; padding: .5rem .75rem; }
+#tabs button[aria-selected='true'] { background: var(--surface); box-shadow: var(--shadow-sm); color: var(--text); }

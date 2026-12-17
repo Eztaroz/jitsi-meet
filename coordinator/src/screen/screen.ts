@@ -305,7 +305,7 @@
 
     interface IState {
         clinics: IClinic[];
-        coordinator: { id: string; name?: string; };
+        coordinator: { administrator?: boolean; id: string; name?: string; };
         examination: IExamination;
         moves: IMove[];
 
@@ -4135,6 +4135,7 @@
                     $('head').hidden = false;
                     $('who-name').textContent = who;
                     $('who-avatar').textContent = initials(who);
+                    $('admin-open').hidden = !state.coordinator.administrator;
                     $('problem').hidden = true;
                     showLive(true);
                     useStages(state.stages);
@@ -4201,6 +4202,12 @@
     });
     $('sign-out').addEventListener('click', () => {
         showSignIn();
+    });
+
+    // The admin page takes the session from the address's fragment, which a server never sees, as this page does after
+    // AuthMedPSU's sign-in; a tab's session storage is its own.
+    $('admin-open').addEventListener('click', () => {
+        window.open(`admin#jwt=${encodeURIComponent(sessionStorage.getItem(TOKEN_KEY) ?? '')}`, '_blank');
     });
     $('notice-close').addEventListener('click', () => say());
     $('today-toggle').addEventListener('click', () => showToday(Boolean($('today').hidden)));
