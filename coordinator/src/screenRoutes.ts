@@ -14,13 +14,15 @@ import { log } from './log.ts';
 import { DatabaseError } from './mariadbClient.ts';
 import { ProsodyUnavailableError } from './prosody.ts';
 import { describeSent } from './questionnaires.ts';
-import type { IRoom } from './rooms.ts';
+import { type IRoom, sameRoom } from './rooms.ts';
 import { type ICoordinator, type ICoordinatorAuth, SignInError, verifyCoordinator } from './screenAuth.ts';
 import { roleEntry } from './audit.ts';
+import { coveredEntries, coveredIds, seenAppointment, seenRooms, seenTeams } from './screenView.ts';
 import { isSessionToken, signSession, verifySession } from './screenSession.ts';
 import type { IStore } from './store.ts';
 import { type ITelemedState, telemedFigures } from './telemed.ts';
 import { todayFigures } from './today.ts';
+import { Viewing } from './viewing.ts';
 
 /** The files of the coordinator screen, read once. */
 const SCREEN_FILES: Record<string, { body: Buffer; type: string; }> = {};
@@ -48,11 +50,13 @@ SCREEN_FILES['/screen/screen.js'] = {
  * API still reports every status.
  *
  * @param {CoordinatorService} service - The coordinator service.
+ * @param {Set<string>} covered - The ids of the encounters the role covers: nothing is said of the others.
  * @returns {Object}
  */
-function screenNhso(service: CoordinatorService) {
+function screenNhso(service: CoordinatorService, covered: ReadonlySet<string>) {
     const checked = service.checksNhso();
     const statuses = Object.entries(service.nhsoStatuses())
+        .filter(([ id ]) => covered.has(id))
         .filter(([ , status ]) => checked || status === 'bypassed');
 
     return { bypass: service.bypassToday() ?? null, checked, statuses: Object.fromEntries(statuses) };
@@ -98,17 +102,20 @@ function screenRoom<T extends { name: string; }>(service: CoordinatorService, ro
 
 /**
  * Returns what the screen's state says of today's telemed appointments (ADR 0026): each clinic's figures and how fresh
- * they are. The state is asked for every few seconds, so it names no patient.
+ * they are. The state is asked for every few seconds, so it names no patient. A role sees the clinics of its centers
+ * alone (ADR 0030).
  *
  * @param {CoordinatorService} service - The coordinator service.
  * @param {IRoom[]} rooms - The rooms now.
+ * @param {Viewing} view - What the role sees.
  * @returns {Object|undefined} Nothing when the appointments are not read.
  */
-function screenTelemed(service: CoordinatorService, rooms: IRoom[]) {
+function screenTelemed(service: CoordinatorService, rooms: IRoom[], view: Viewing) {
     const today = service.telemedToday(rooms);
 
     return today && {
-        clinics: telemedFigures(today.appointments, service.clinics()),
+        clinics: telemedFigures(today.appointments.filter(a => view.seesClinic(a.clinic)),
+            service.clinics().filter(c => view.seesClinic(c.id))),
         failed: today.failed,
         readAt: today.readAt
     };
@@ -125,15 +132,18 @@ const LISTED_FIELDS = [
  *
  * @param {CoordinatorService} service - The coordinator service.
  * @param {IRoom[]} rooms - The rooms now.
+ * @param {Viewing} view - What the role sees: the appointments of its centers alone.
  * @param {string} [clinic] - The clinic followed; every clinic without it.
  * @returns {Object|undefined} Nothing when the appointments are not read.
  */
-function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?: string) {
+function screenTelemedList(service: CoordinatorService, rooms: IRoom[], view: Viewing, clinic?: string) {
     const today = service.telemedToday(rooms);
+    const covered = coveredIds(service.state.encounters, view);
 
     return today && {
         appointments: today.appointments
-            .filter(a => !clinic || a.clinic === clinic)
+            .filter(a => view.seesClinic(a.clinic) && (!clinic || a.clinic === clinic))
+            .map(a => seenAppointment(a, covered, view.sees(view.centerOf({ clinic: a.clinic }), 'waiting')))
             .map(a => Object.fromEntries(LISTED_FIELDS.map(field => [ field, a[field] ]))),
         // How long, rather than when: the desk's clock may be wrong.
         endsInMs: today.endsAt.getTime() - Date.now(),
@@ -513,28 +523,65 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
                 name: coordinator.name
             };
 
+            const view = new Viewing(role, service.layout);
+
             await inRole(role.id, async () => {
+                // An encounter beyond Viewing is missing, whatever else is wrong with the request (ADR 0030).
+                const named = /^\/encounters\/([^/]+)(?:\/|$)/u.exec(route);
+
+                if (named && req.method !== 'GET') {
+                    let encounterId = named[1];
+
+                    try {
+                        encounterId = decodeURIComponent(encounterId);
+                    } catch {
+                        // Not a valid id, so not a covered one.
+                    }
+
+                    const found = service.state.encounters.find(e => e.id === encounterId);
+
+                    if (found && !view.covers(found)) {
+                        log.warn('access refused', { code: 'unknown_encounter', role: role.id, route, staffId: coordinator.id });
+                        send(res, 404, { error: 'unknown_encounter' });
+
+                        return;
+                    }
+                }
                 if (route === '/state' && req.method === 'GET') {
                     const rooms = await service.rooms();
+                    const covered = coveredIds(service.state.encounters, view);
                     const queues = service.queues(rooms);
                     const examination = service.examinationQueues(rooms);
-                    const onScreen = (entries: { encounterId: string; }[]) => entries.map(e => screenEntry(service, e));
+                    const onScreen = (entries: { encounterId: string; }[]) =>
+                        coveredEntries(entries, covered).map(e => screenEntry(service, e));
                     const eachOnScreen = (lists: Record<string, { encounterId: string; }[]>) =>
                         Object.fromEntries(Object.entries(lists).map(([ key, entries ]) => [ key, onScreen(entries) ]));
                     const recent = Date.now() - 2 * 60_000;
+                    const appointments = service.telemedToday(rooms)?.appointments ?? [];
+                    const seen = seenRooms(rooms, {
+                        appointments,
+                        centerOfClinic: clinic => view.centerOf({ clinic }),
+                        centers: service.centers().map(c => c.id),
+                        covered,
+                        view
+                    });
+                    const seenNames = seen.map(r => r.name);
+                    const isSeen = (name: string) => seenNames.some(n => sameRoom(n, name));
 
                     send(res, 200, {
                         centers: service.centers(),
-                        clinics: service.clinics(),
+                        // Every clinic, with its center, so that the screen can grey out those beyond Viewing.
+                        clinics: service.clinics().map(c => ({ ...c, center: view.centerOf({ clinic: c.id }) })),
                         coordinator: who,
-                        done: service.doneToday(rooms),
+                        done: service.doneToday(rooms).filter(d => covered.has(d.encounterId)),
                         examination: {
                             doctors: eachOnScreen(examination.doctors),
                             unassigned: onScreen(examination.unassigned)
                         },
-                        nhso: screenNhso(service),
+                        nhso: screenNhso(service, covered),
                         moves: service.state.moves
                             .filter(m => m.startedAt.getTime() >= recent || m.state === 'counting_down')
+                            .filter(m => isSeen(m.origin) || isSeen(m.destination))
                             .map(m => ({
                                 destination: m.destination,
                                 endpointId: m.endpointId,
@@ -547,24 +594,31 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
                         questionnaires: {
                             catalogue: service.questionnaireCatalogue().map(({ id, title }) => ({ id, title })),
                             sent: Object.fromEntries(service.state.encounters
-                                .filter(e => e.stage !== 'done' && e.questionnaires?.length)
+                                .filter(e => e.stage !== 'done' && e.questionnaires?.length && covered.has(e.id))
                                 .map(e => [ e.id, (e.questionnaires ?? []).map(describeSent) ]))
                         },
                         queues: eachOnScreen(queues),
                         role,
-                        rooms: rooms.map(room => screenRoom(service, room)),
+                        rooms: seen.map(room => screenRoom(service, room)),
                         videoCatalogue: service.videoCatalogue().map(({ id, title }) => ({ id, title })),
-                        videos: service.playingVideos(),
+                        videos: service.playingVideos().filter(v => covered.has(v.encounterId)),
                         stages: service.stages().map(({ id, name }) => ({ id, name })),
-                        teams: service.teams(rooms),
-                        telemed: screenTelemed(service, rooms)
+                        teams: seenTeams(service.teams(rooms), view, covered),
+                        telemed: screenTelemed(service, rooms, view)
                     });
 
                     return;
                 }
                 if (route === '/telemed' && req.method === 'GET') {
-                    const list = screenTelemedList(service, await service.rooms(),
-                        searchParams.get('clinic') || undefined);
+                    const clinic = searchParams.get('clinic') || undefined;
+
+                    // A clinic of a center beyond Viewing is as missing as an encounter is (ADR 0030).
+                    if (clinic && !view.seesClinic(clinic)) {
+                        log.warn('access refused', { code: 'unknown_clinic', role: role.id, route, staffId: coordinator.id });
+                        throw new HttpError(404, 'not found');
+                    }
+
+                    const list = screenTelemedList(service, await service.rooms(), view, clinic);
 
                     if (!list) {
                         throw new HttpError(404, 'not found');
@@ -577,6 +631,8 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
                     send(res, 200, todayFigures(service.state.encounters, {
                         clinic: searchParams.get('clinic') || undefined,
                         now: new Date(),
+                        sees: (encounter, stage) => view.sees(view.centerOf(encounter), stage),
+                        seesStage: stage => view.seesStage(stage),
                         stages: service.stages().map(s => s.id),
                         timeZone: service.timeZone
                     }));
@@ -612,9 +668,11 @@ export function createScreenRoutes({ act, screen, service, sessions: given, sso 
                     if (refused === 'unknown_encounter') {
                         send(res, 404, { error: refused });
                     } else if (refused === 'hn_has_open_encounter' && blocking) {
+                        // The one exception to "nothing beyond Viewing": the clinic and stage of the open encounter
+                        // are said, and its id only when the role covers it (ADR 0032).
                         send(res, 409, {
                             clinic: blocking.clinic,
-                            encounterId: blocking.id,
+                            ...view.covers(blocking) ? { encounterId: blocking.id } : {},
                             error: refused,
                             stage: blocking.stage
                         });

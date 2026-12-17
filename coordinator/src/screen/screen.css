@@ -647,6 +647,39 @@ button.uq-join { min-height: 2.2rem; padding: .15rem .8rem; }
 .queue.collapsed h3 .count { margin: 0; order: -1; }
 .queue.collapsed .stage-name { writing-mode: vertical-rl; }
 
+/* A stage beyond the role's Viewing (ADR 0030): hatched, with a lock, its name and "outside the role", and nothing else. */
+.queue.outside {
+    align-self: stretch;
+    background: repeating-linear-gradient(135deg, transparent 0 .45rem, color-mix(in srgb, var(--line-strong) 55%, transparent) .45rem .55rem);
+    border: 1.5px dashed var(--line-strong);
+    min-height: 14rem;
+}
+.queue.outside h3 { color: var(--faint); flex-direction: column; padding: .65rem 0; }
+.queue.outside h3 .tile, .queue.outside h3 .count, .queue.outside .col-stats, .queue.outside .col-body { display: none; }
+.queue.outside .stage-name { writing-mode: vertical-rl; }
+.outside-note { display: none; }
+.queue.outside .outside-note { align-items: center; color: var(--faint); display: flex; flex-direction: column; font-size: .8rem; gap: .35rem; padding: .35rem 0; }
+.queue.outside .outside-note span { writing-mode: vertical-rl; }
+.outside-note .i { height: 1rem; width: 1rem; }
+
+/* Other stations, clinics and stage rows of the role's outside. */
+.team.outside-station {
+    align-items: center;
+    border: 1.5px dashed var(--line-strong);
+    border-radius: 999px;
+    color: var(--faint);
+    display: inline-flex;
+    gap: .35rem;
+    padding: .2rem .65rem;
+}
+.team.outside-station .i { height: .85rem; width: .85rem; }
+#clinic-filter button.outside { color: var(--faint); cursor: not-allowed; text-decoration: line-through; }
+.hbar.locked { color: var(--faint); }
+.hbar.locked .hbar-track { background: repeating-linear-gradient(135deg, transparent 0 .35rem, color-mix(in srgb, var(--line-strong) 55%, transparent) .35rem .45rem); }
+.hbar.locked .hbar-value .i { height: .9rem; width: .9rem; }
+.step.outside .step-pick { border-style: dashed; color: var(--faint); }
+.outside-stations { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; }
+
 .doctor-group, .group-body { display: flex; flex-direction: column; gap: .6rem; }
 .doctor-group h4 { align-items: center; color: var(--muted); display: flex; font-size: .88rem; font-weight: 600; gap: .4rem; }
 .doctor-group h4 span:first-child { min-width: 0; overflow-wrap: anywhere; }

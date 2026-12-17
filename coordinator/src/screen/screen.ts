@@ -327,6 +327,9 @@
     }
 
     interface IClinic {
+
+        /** The center the clinic belongs to; the clinics of a center beyond the role's Viewing are drawn as locked. */
+        center?: string;
         id: string;
         name: string;
     }
@@ -463,7 +466,9 @@
         done: number;
         hours: { done: number; hour: number; started: number; }[];
         longest?: { seconds: number; since: string; stage: string; };
-        stages: { averageSeconds?: number; id: string; }[];
+
+        /** `null` for a stage beyond the role's Viewing. */
+        stages: { averageSeconds?: number | null; id: string; }[];
         started: number;
     }
 
@@ -471,6 +476,9 @@
         endpointId: string;
         name: string;
     }
+
+    /** A station beyond the role's Viewing: the service sends its id and nothing else. */
+    interface IOutsideStation { id: string; }
 
     interface ITeam {
         busy: (ITeamMember & { hn: string; })[];
@@ -495,6 +503,7 @@
      * its encounter stays in one stage, and the open panel for as long as it is open.
      */
     const teamNodes = new Map<string, HTMLDetailsElement>();
+    const outsideNodes = new Map<string, HTMLElement>();
     const columnNodes = new Map<string, HTMLElement>();
     const groupNodes = new Map<string, HTMLElement>();
     const ticketNodes = new Map<string, HTMLElement>();
@@ -566,6 +575,15 @@
 
     /** Whether the coordinator is being asked for a role: the board is not read until one is chosen. */
     let choosing = false;
+
+    /** The role the coordinator works in, from the last state; what lies outside its Viewing is drawn as locked. */
+    let ROLE: IRole | undefined;
+
+    /** The stations beyond the role's Viewing, which the screen draws as dashed chips with their id. */
+    let OUTSIDE_STATIONS: IOutsideStation[] = [];
+
+    /** The centers' ids and names, in the layout's order. */
+    let CENTER_LIST: { id: string; name: string; }[] = [];
 
     /**
      * Finds an element.
@@ -1154,6 +1172,13 @@
                 ? `อัปเดตจาก HIS ล่าสุด ${clockTime(list.readAt)}${every}`
                 : `ยังไม่มีข้อมูลนัดของวันนี้จาก HIS${every}`;
         }
+
+        // The list holds the appointments of the role's centers alone: it says which centers it leaves out.
+        const outside = CENTER_LIST.filter(c => !seesCenter(c.id)).map(c => c.name);
+
+        if (outside.length) {
+            text += ` · ไม่รวมศูนย์นอกบทบาท: ${outside.join(', ')}`;
+        }
         note.dataset.stale = String(warn);
         $('appts-note-icon').setAttribute('href', warn ? '#i-alert' : '#i-info');
         setText($('appts-note-text'), text);
@@ -1433,6 +1458,27 @@
     }
 
     /**
+     * Whether the role's Viewing lists a stage. The service sends nothing of a stage beyond it, and the screen draws the
+     * stage as a locked lane.
+     *
+     * @param {string} id - The stage's id.
+     * @returns {boolean}
+     */
+    function seesStage(id: string): boolean {
+        return !ROLE || ROLE.viewing.stages.includes(id);
+    }
+
+    /**
+     * Whether the role's Viewing lists a center.
+     *
+     * @param {string|undefined} id - The center's id.
+     * @returns {boolean}
+     */
+    function seesCenter(id?: string): boolean {
+        return !ROLE || (id !== undefined && ROLE.viewing.centers.includes(id));
+    }
+
+    /**
      * The tier a wait falls in.
      *
      * @param {number} seconds - How long.
@@ -1616,14 +1662,31 @@
      */
     function drawTeams(teams: ITeam[]): void {
         // The wait legend shares the strip's row, and stays when there is no station.
-        $('teams-label').hidden = !teams.length;
-        arrange($('team-list'), teams.map(team => {
+        $('teams-label').hidden = !teams.length && !OUTSIDE_STATIONS.length;
+        arrange($('team-list'), [ ...teams.map(team => {
             const node = kept(teamNodes, team.id, () => createTeam(team.id));
 
             updateTeam(node, team);
 
             return node;
-        }));
+        }), ...OUTSIDE_STATIONS.map(station => kept(outsideNodes, station.id, () => createOutsideStation(station.id))) ]);
+        outsideNodes.forEach((_, key) => OUTSIDE_STATIONS.some(s => s.id === key) || outsideNodes.delete(key));
+    }
+
+    /**
+     * Makes the chip of a station beyond the role's Viewing: dashed, with its id and a lock, and nothing of its staff.
+     *
+     * @param {string} station - The station's id.
+     * @returns {HTMLElement}
+     */
+    function createOutsideStation(station: string): HTMLElement {
+        const chip = el('span', undefined, 'team outside-station');
+
+        chip.dataset.station = station;
+        chip.title = `สถานี ${station}: อยู่นอกบทบาทนี้`;
+        chip.append(icon('lock'), el('b', station));
+
+        return chip;
     }
 
     /**
@@ -1967,8 +2030,14 @@
                 return node;
             });
 
+            // A clinic of a center beyond Viewing stays in the list, greyed and struck through, and is not chosen.
+            const outside = Boolean(id) && !seesCenter(state.clinics.find(c => c.id === id)?.center);
+
             setText(choice.firstElementChild as Element, name);
-            choice.dataset.count = String(id ? entries.filter(e => e.clinic === id).length : entries.length);
+            choice.classList.toggle('outside', outside);
+            choice.title = outside ? `${name}: อยู่นอกบทบาทนี้` : '';
+            choice.setAttribute('aria-disabled', String(outside));
+            choice.dataset.count = outside ? '' : String(id ? entries.filter(e => e.clinic === id).length : entries.length);
             choice.setAttribute('aria-pressed', String(id === CLINIC_SHOWN));
 
             return choice;
@@ -1982,6 +2051,9 @@
      * @returns {void}
      */
     function pickClinic(id: string): void {
+        if (id && latest && !seesCenter(latest.clinics.find(c => c.id === id)?.center)) {
+            return;
+        }
         clinicPick = id;
         sessionStorage.setItem(CLINIC_KEY, id);
         if (latest) {
@@ -2057,10 +2129,12 @@
     function drawToday(figures: ITodayFigures): void {
         const { averageSeconds, done, longest, started } = figures;
 
-        setText($('today-toggle-text'), `สถิติวันนี้ · เสร็จ ${done}`);
-        drawTile('today-done', String(done), `จาก ${started} ราย ที่เข้ามา`);
+        setText($('today-toggle-text'), seesStage('done') ? `สถิติวันนี้ · เสร็จ ${done}` : 'สถิติวันนี้');
+        const doneSeen = seesStage('done');
+
+        drawTile('today-done', doneSeen ? String(done) : '–', doneSeen ? `จาก ${started} ราย ที่เข้ามา` : 'ขั้นเสร็จสิ้นอยู่นอกบทบาทนี้');
         drawTile('today-average', averageSeconds === undefined ? '–' : duration(averageSeconds),
-            averageSeconds === undefined ? 'ยังไม่มีรายที่เสร็จ' : 'ของที่เสร็จแล้ววันนี้');
+            doneSeen ? averageSeconds === undefined ? 'ยังไม่มีรายที่เสร็จ' : 'ของที่เสร็จแล้ววันนี้' : 'ขั้นเสร็จสิ้นอยู่นอกบทบาทนี้');
         drawTile('today-longest', longest ? duration(longest.seconds) : '–', longest
             ? `${STAGE_NAMES[longest.stage] ?? longest.stage} ตั้งแต่ ${clockTime(longest.since)}`
             : 'ยังไม่มีการรอ');
@@ -2085,6 +2159,10 @@
         const max = Math.max(WAIT_LONG_SECONDS * 1.4, ...stages.map(s => s.averageSeconds ?? 0));
 
         $('today-stages').replaceChildren(...stages.map(({ averageSeconds }, i) => {
+            if (averageSeconds === null) {
+                return lockedRow(stages[i]?.id ?? '', titles[i]);
+            }
+
             const seconds = averageSeconds ?? 0;
             const minutes = averageSeconds === undefined ? '–' : (averageSeconds / 60).toFixed(1);
             const over = tierOf(seconds) === 'long';
@@ -2110,6 +2188,24 @@
 
             return row;
         }));
+    }
+
+    /**
+     * Makes the row of a stage beyond the role's Viewing in the chart of the stages' averages: its name and a lock.
+     *
+     * @param {string} id - The stage's id.
+     * @param {string} title - Its name.
+     * @returns {HTMLElement}
+     */
+    function lockedRow(id: string, title: string): HTMLElement {
+        const row = el('div', undefined, 'hbar locked');
+
+        row.dataset.stage = id;
+        row.title = `${title}: อยู่นอกบทบาทนี้`;
+        row.append(el('span', title, 'hbar-name'), el('span', undefined, 'hbar-track'), el('span', undefined, 'hbar-value'));
+        (row.lastElementChild as HTMLElement).appendChild(icon('lock'));
+
+        return row;
     }
 
     /**
@@ -2185,8 +2281,12 @@
                 return ticket;
             };
 
-            column.classList.toggle('collapsed', !entries.length);
-            column.title = entries.length ? '' : `${name}: ไม่มีผู้ป่วย`;
+            // A stage beyond Viewing is a lane of its own kind: hatched, locked, with nothing in it (ADR 0030).
+            const outside = !seesStage(id);
+
+            column.classList.toggle('outside', outside);
+            column.classList.toggle('collapsed', !outside && !entries.length);
+            column.title = outside ? `${name}: อยู่นอกบทบาทนี้` : entries.length ? '' : `${name}: ไม่มีผู้ป่วย`;
             setText(column.querySelector('.stage-name') as Element, name);
             setText(column.querySelector('h3 .count') as Element, String(entries.length));
             updateColumnStats(column.querySelector('.col-stats') as HTMLElement, entries,
@@ -2202,8 +2302,8 @@
         // A column with patients shares the width, up to a card's comfortable width: a lone column stretched across
         // the screen pushes a card's wait and action far from its HN.
         list.style.gridTemplateColumns = STAGES
-            .map((([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : '2.8rem') as (stage: [string, string, string]) => string)
-            .concat(doneNodes.size && !doneLaneFolded ? 'minmax(14rem, 20rem)' : '2.8rem')
+            .map((([ id ]) => queues[id]?.length ? 'minmax(14rem, 24rem)' : seesStage(id) ? '2.8rem' : '3.6rem') as (stage: [string, string, string]) => string)
+            .concat(!seesStage('done') ? '3.6rem' : doneNodes.size && !doneLaneFolded ? 'minmax(14rem, 20rem)' : '2.8rem')
             .join(' ');
         ticketNodes.forEach((_, key) => drawn.has(key) || ticketNodes.delete(key));
 
@@ -2222,14 +2322,16 @@
     function drawDoneLane(): HTMLElement {
         const column = kept(columnNodes, '#done', createDoneColumn);
         const entries = (latest?.done ?? []).filter(d => !CLINIC_SHOWN || d.clinic === CLINIC_SHOWN);
+        const outside = !seesStage('done');
         const folded = doneLaneFolded && entries.length > 0;
         const body = column.querySelector('.col-body') as HTMLElement;
         const fold = column.querySelector('.lane-fold') as HTMLButtonElement;
         const drawn = new Set<string>();
 
-        column.classList.toggle('collapsed', folded || !entries.length);
+        column.classList.toggle('outside', outside);
+        column.classList.toggle('collapsed', !outside && (folded || !entries.length));
         fold.setAttribute('aria-expanded', String(!folded && entries.length > 0));
-        fold.title = folded ? 'กดเพื่อดูรายการที่เสร็จสิ้นวันนี้' : entries.length ? 'กดเพื่อย่อช่องนี้' : '';
+        fold.title = outside ? 'อยู่นอกบทบาทนี้' : folded ? 'กดเพื่อดูรายการที่เสร็จสิ้นวันนี้' : entries.length ? 'กดเพื่อย่อช่องนี้' : '';
         setText(column.querySelector('h3 .count') as Element, String(entries.length));
         arrange(body, entries.map(d => {
             const card = kept(doneNodes, d.encounterId, () => createDoneCard(d));
@@ -2265,7 +2367,7 @@
         });
         title.appendChild(el('span', undefined, 'tile')).appendChild(icon('check'));
         title.append(fold, el('span', undefined, 'count'));
-        column.append(title, el('div', undefined, 'col-body'));
+        column.append(title, createOutsideNote(), el('div', undefined, 'col-body'));
 
         return column;
     }
@@ -2688,6 +2790,19 @@
     }
 
     /**
+     * Makes what a lane beyond the role's Viewing says: a lock and "outside the role". Only such a lane shows it.
+     *
+     * @returns {HTMLElement}
+     */
+    function createOutsideNote(): HTMLElement {
+        const note = el('div', undefined, 'outside-note');
+
+        note.append(icon('lock'), el('span', 'นอกบทบาท'));
+
+        return note;
+    }
+
+    /**
      * Makes a stage's column: its head, what the head says of its queue, and the body its cards go in.
      *
      * @param {string} id - The stage's id.
@@ -2703,7 +2818,7 @@
         column.dataset.stage = id;
         title.appendChild(el('span', undefined, 'tile')).appendChild(icon(iconName));
         title.append(el('span', name, 'stage-name'), el('span', undefined, 'count'));
-        column.append(title, createColumnStats(), el('div', undefined, 'col-body'));
+        column.append(title, createOutsideNote(), createColumnStats(), el('div', undefined, 'col-body'));
 
         return column;
     }
@@ -3341,7 +3456,11 @@
             } else {
                 mark.textContent = String(i + 1);
             }
-            tag.textContent = current ? 'อยู่ที่นี่' : 'จะส่งไป';
+            tag.textContent = current ? 'อยู่ที่นี่' : seesStage(id) ? 'จะส่งไป' : 'บทบาทนี้ไม่เห็นขั้นนี้';
+            if (!current && !seesStage(id)) {
+                step.classList.add('outside');
+                row.title = `${STAGE_NAMES[id] ?? id}: อยู่นอกบทบาทนี้`;
+            }
             row.append(mark, el('span', STAGE_NAMES[id] ?? id, 'step-name'), tag);
 
             // A stage ahead, even one the patient was sent back from, shows no time: only what is behind them does.
@@ -3958,6 +4077,14 @@
             group.append(head, grid);
             list.appendChild(group);
         });
+        if (OUTSIDE_STATIONS.length) {
+            const note = el('div', undefined, 'room-group outside-stations');
+            const head = el('h3', undefined, 'group-head');
+
+            head.append(icon('lock'), el('span', 'สถานีนอกบทบาทนี้'));
+            note.append(head, ...OUTSIDE_STATIONS.map(station => createOutsideStation(station.id)));
+            list.appendChild(note);
+        }
         document.querySelectorAll<HTMLElement>('#kind-filter button').forEach(b => {
             const count = b.dataset.kind ? rooms.filter(r => r.kind === b.dataset.kind).length : rooms.length;
 
@@ -4988,6 +5115,14 @@
                     $('board').hidden = false;
                     $('head').hidden = false;
                     drawRoleChip(state.role);
+                    ROLE = state.role;
+                    CENTER_LIST = (state.centers ?? []).map(c => ({ id: c.id, name: c.name }));
+
+                    // A station beyond Viewing comes by its id alone: it is drawn as a chip, and is no team.
+                    const stations = state.teams as (IOutsideStation | ITeam)[];
+
+                    OUTSIDE_STATIONS = stations.filter(t => !('stages' in t));
+                    state.teams = stations.filter((t): t is ITeam => 'stages' in t);
                     $('who-name').textContent = who;
                     $('who-avatar').textContent = initials(who);
                     $('admin-open').hidden = !state.coordinator.administrator;
