@@ -98,6 +98,10 @@ _Avoid_: Failover, restart, new consultation
 One patient's attendance at one clinic on one day, through the stages of its pathway, from when it starts until a coordinator or the hospital's system marks it done; staff can change its stage, but not to done. It usually holds one consultation; more when the patient's own room closed and opened again. A patient seen at two clinics in a day has two encounters, sharing one visit number.
 _Avoid_: Visit, appointment, case
 
+**Reopening**:
+A coordinator taking back the done of an encounter marked done that same day, by a coordinator or by the hospital's system: the encounter returns to the stage it was in before done, at its old place in that stage's queue, as though it had never been done. The done and the reopening are both kept in the audit log. An encounter can be reopened only while its patient has no other open encounter, and never after the day has closed it as unfinished.
+_Avoid_: Undo, restore, revert
+
 **Visit number**:
 The hospital system's number for a patient's attendance on one day (VN). Each encounter carries it, and several encounters can share one. The HIS has no such number, so an encounter started from an appointment carries the appointment's key instead: its day, clinic code and doctor code, such as `2026-11-25/GYN/205` (ADR 0019).
 _Avoid_: Visit ID, encounter ID
@@ -114,6 +118,10 @@ _Avoid_: Video appointment, online appointment
 A telemed appointment of today whose patient has no encounter at its clinic yet that day, whether or not the patient has joined their own room. An encounter at that clinic serves it however it started: from the appointment, or by a coordinator's hand. Once that encounter starts the appointment is no longer outstanding, even while the patient still waits in a queue. The day is not over, so it is not a missed appointment.
 _Avoid_: Pending appointment, missed appointment, no-show
 
+**Layout**:
+The centers the service serves, with their clinics, stations and pathways, and the deployment's stages, questionnaires and waiting videos, as administrators keep them. Each part has an id that never changes once it is made; only its name and the rest may. A part that is removed stays known by its id and name, so past encounters can still name it, and its id is never used again.
+_Avoid_: Setup, config, rooms file
+
 **Center**:
 A part of the hospital with its own staff, stations and coordinators, holding several clinics.
 _Avoid_: Department, unit, site
@@ -127,7 +135,7 @@ The stages an encounter goes through, in order, from waiting to done: its clinic
 _Avoid_: Flow, journey, workflow
 
 **Stage**:
-One step of an encounter's pathway. The default pathway is waiting, registration, intake, examination, aftercare, billing, pharmacy, then done. Every stage happens in the patient's own room: staff come to the patient, never the other way round.
+One step of an encounter's pathway. The default pathway is waiting, registration, intake, examination, aftercare, billing, pharmacy, then done. Every stage happens in the patient's own room: staff come to the patient, never the other way round. The layout keeps one list of the deployment's stages, each an id and a name; a pathway picks and orders stages from that list, so a stage has the same name in every pathway and center.
 _Avoid_: Step, phase, status, pre-consultation, post-consultation
 
 **Registration**:
@@ -205,12 +213,32 @@ _Avoid_: Feedback, review, rating
 ### Moves
 
 **Coordinator**:
-The hospital person who, from one central place, watches a center's encounters and steers them: changes their stage, sets their doctor, sends questionnaires, and decides which room each participant should be in. A coordinator may also join a patient's own room themselves, as staff, to attend to the patient. A center may have several.
+The hospital person who, from one central place, watches the encounters their coordinator access covers and steers them: changes their stage, sets their doctor, sends questionnaires, and decides which room each participant should be in. A coordinator may also join a patient's own room themselves, as staff, to attend to the patient. A center may have several.
 _Avoid_: Admin, dispatcher, operator
 
 **Coordinator account**:
-A staff id that may sign in to the coordinator's screen with a faculty account through AuthMedPSU. AuthMedPSU says who someone is; the accounts, kept by hand in the coordinator service's database, say who is a coordinator (ADR 0022).
+A staff id that may sign in to the coordinator's screen with a faculty account through AuthMedPSU. AuthMedPSU says who someone is; the accounts, kept in the coordinator service's database by administrators, say who is a coordinator (ADR 0022).
 _Avoid_: User, login, allowlist
+
+**Coordinator access**:
+What a coordinator account may see and may do on the coordinator's screen, kept apart as Viewing and Acting. It comes only from the account's coordinator role, the one it works in. An account with no role signs in to an empty screen. Staff and the hospital's system are not limited by it.
+_Avoid_: Permission, privilege, scope
+
+**Coordinator role**:
+A named set of Viewing and Acting. A coordinator account may hold several roles, but works in one at a time: it chooses which on a page of its own after signing in, before the coordinator's screen.
+_Avoid_: Group, profile, permission set
+
+**Viewing**:
+The part of coordinator access that says which encounters an account sees: those in the centers and at the stages it lists.
+_Avoid_: Read access, visibility
+
+**Acting**:
+The part of coordinator access that says on which encounters an account may act: those in the centers and at the stages it lists. It always lies within Viewing.
+_Avoid_: Write access, edit rights
+
+**Administrator**:
+A coordinator account that may manage coordinator accounts, coordinator roles, which accounts hold which roles, and the layout, and may make other accounts administrators. Being an administrator belongs to the account, not to a role: it does not depend on the role the account works in, and an administrator may hold no role at all. There is always at least one.
+_Avoid_: Admin, superuser, owner
 
 **Move**:
 Sending one staff member from the room they are in to another room, on a coordinator's or the hospital's system's instruction, or their own when they call the next patient or finish with one. Patients are never moved.
