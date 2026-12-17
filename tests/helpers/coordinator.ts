@@ -577,6 +577,33 @@ export function withdrawRole(id: string, roleId: string): void {
 }
 
 /**
+ * Makes an account a coordinator account whose one role covers every center of the layout but only some stages, in
+ * Viewing and Acting both, straight in the service's database: what lies in the other stages is outside the role.
+ *
+ * @param {string} id - The staff id, which the coordinator's token carries as `context.user.id`.
+ * @param {string} roleId - The role's id and name.
+ * @param {string[]} stages - The stage ids the role views and acts on.
+ * @returns {string} The staff id, so that a token's claims can be written around the call.
+ */
+export function coordinatorWithStages(id: string, roleId: string, stages: string[]): string {
+    inStore(`
+            const everything = allCentersAndStages(buildLayout(layoutOfStored(store.layout())));
+            const shown = process.env.STAGES.split(',');
+            const role = {
+                acting: { centers: everything.acting.centers, stages: shown },
+                id: process.env.ROLE_ID,
+                name: process.env.ROLE_ID,
+                viewing: { centers: everything.viewing.centers, stages: shown }
+            };
+
+            store.addCoordinatorAccount({ addedAt: new Date(), staffId: process.env.STAFF_ID });
+            store.addCoordinatorRole(role);
+            store.grantRole(process.env.STAFF_ID, role.id);`, { ROLE_ID: roleId, STAFF_ID: id, STAGES: stages.join(',') });
+
+    return id;
+}
+
+/**
  * Tells whether the service offers the sign-in through AuthMedPSU: the admin page opens to its sessions alone.
  *
  * @returns {Promise<boolean>}

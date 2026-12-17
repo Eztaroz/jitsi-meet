@@ -20,7 +20,7 @@ export interface ITodayFigures {
     longest?: { seconds: number; since: Date; stage: string; };
 
     /** Each stage in order, with the average of its stretches that ended today; none when none did. */
-    stages: { averageSeconds?: number; id: string; }[];
+    stages: { averageSeconds?: number | null; id: string; }[];
     started: number;
 }
 
@@ -44,12 +44,17 @@ function averageSeconds(durations: number[]): number | undefined {
  * @param {string} options.clinic - Only this clinic's encounters; the whole center's without it.
  * @param {Date} options.now - When.
  * @param {string[]} options.stages - The ids of the configured stages, in order.
+ * @param {Function} [options.sees] - Whether a role views an encounter in a stage (ADR 0030); everything without it.
+ * What it does not view is not counted.
+ * @param {Function} [options.seesStage] - Whether a role views a stage; one beyond Viewing has `null` for its average.
  * @param {string} options.timeZone - The deployment's IANA time zone.
  * @returns {ITodayFigures}
  */
-export function todayFigures(encounters: readonly IEncounter[], { clinic, now, stages, timeZone }: {
+export function todayFigures(encounters: readonly IEncounter[], { clinic, now, sees = () => true, seesStage = () => true, stages, timeZone }: {
     clinic?: string;
     now: Date;
+    sees?: (encounter: IEncounter, stage: string) => boolean;
+    seesStage?: (stage: string) => boolean;
     stages: readonly string[];
     timeZone: string;
 }): ITodayFigures {
@@ -71,11 +76,14 @@ export function todayFigures(encounters: readonly IEncounter[], { clinic, now, s
         if (clinic && encounter.clinic !== clinic) {
             continue;
         }
-        if (isToday(encounter.startedAt)) {
+        if (isToday(encounter.startedAt) && sees(encounter, encounter.history[0]?.stage ?? 'waiting')) {
             started++;
             startedIn.push(hourOf(encounter.startedAt));
         }
         for (const [ i, { at, stage } ] of encounter.history.entries()) {
+            if (!sees(encounter, stage)) {
+                continue;
+            }
             if (stage === DONE) {
                 if (!encounter.unfinished && isToday(at)) {
                     totals.push(at.getTime() - encounter.startedAt.getTime());
@@ -117,7 +125,10 @@ export function todayFigures(encounters: readonly IEncounter[], { clinic, now, s
             }))
             : [],
         longest: longest && { seconds: Math.round(longest.ms / 1000), since: longest.since, stage: longest.stage },
-        stages: stages.filter(id => id !== DONE).map(id => ({ averageSeconds: averageSeconds(ended.get(id) ?? []), id })),
+        stages: stages.filter(id => id !== DONE).map(id => ({
+            averageSeconds: seesStage(id) ? averageSeconds(ended.get(id) ?? []) : null,
+            id
+        })),
         started
     };
 }

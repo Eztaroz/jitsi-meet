@@ -260,7 +260,9 @@ describe('the state of the coordinator screen', () => {
         beforeEach(() => open(LAYOUT));
 
         it('lists the center\'s clinics, one without a name by its id', async () => {
-            assert.deepEqual((await state()).clinics, [ { id: 'gyn', name: 'นรีเวช' }, { id: 'med', name: 'med' } ]);
+            assert.deepEqual((await state()).clinics, [
+                { center: 'c1', id: 'gyn', name: 'นรีเวช' }, { center: 'c1', id: 'med', name: 'med' }
+            ]);
         });
 
         it('names the encounter\'s clinic on its queue entry, and none for an encounter without one', async () => {
