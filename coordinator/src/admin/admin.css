@@ -91,3 +91,34 @@ button.danger-outline[disabled] { opacity: .45; }
 .refusals { background: var(--danger-soft); border-radius: var(--radius-sm); color: var(--danger); padding: .5rem .75rem; }
 .refusals ul { margin: .25rem 0 0; padding-left: 1.2rem; }
 .two-sides { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+/* The Roles tab. */
+#roles-table { border-collapse: collapse; width: 100%; }
+#roles-table th, #roles-table td { border-bottom: 1px solid var(--line); padding: .5rem .75rem; text-align: left; vertical-align: top; }
+#roles-table th { color: var(--muted); font-size: .88rem; font-weight: 600; white-space: nowrap; }
+#roles-table td.id button { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 0; text-decoration: underline; }
+#roles-table td.muted { color: var(--muted); font-size: .92rem; }
+#role-editor { display: grid; gap: .9rem; }
+#role-editor .field { display: grid; font-weight: 600; gap: .3rem; max-width: 26rem; }
+#role-editor fieldset { border: 1px solid var(--line); border-radius: var(--radius-sm); margin: 0; padding: .6rem .9rem .9rem; }
+#role-editor legend { font-weight: 700; padding: 0 .4rem; }
+#role-editor h3 { font-size: .92rem; margin: .5rem 0 .2rem; }
+#role-editor .hint { color: var(--muted); font-size: .88rem; margin: 0; }
+.sides { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+.checks { display: grid; gap: .15rem; }
+.checks label { align-items: baseline; display: flex; gap: .45rem; }
+.checks .sub { color: var(--muted); font-size: .85rem; }
+.holders .checks { grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
+.rect { border-collapse: collapse; font-size: .85rem; }
+.rect th, .rect td { border: 1px solid var(--line); min-width: 3.2rem; padding: .2rem .5rem; text-align: center; }
+.rect th { background: var(--surface-2); font-weight: 600; }
+.rect th.row { text-align: left; }
+.rect td.acted { background: var(--ok); color: #fff; }
+.rect td.seen { background: var(--accent-soft); color: var(--accent); }
+.legend-row { color: var(--muted); font-size: .88rem; margin: 0; }
+.legend { border: 1px solid var(--line); border-radius: 3px; display: inline-block; height: .8rem; margin-left: .8rem; vertical-align: middle; width: .8rem; }
+.legend.seen { background: var(--accent-soft); }
+.legend.acted { background: var(--ok); }
+.editor-foot { align-items: center; display: flex; gap: .75rem; justify-content: space-between; }
+.drawer-roles label { align-items: flex-start; }
+.drawer-roles .sub { display: block; }
+@media (max-width: 760px) { .sides { grid-template-columns: 1fr; } }

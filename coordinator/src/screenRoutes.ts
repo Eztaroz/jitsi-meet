@@ -147,9 +147,11 @@ function screenTelemedList(service: CoordinatorService, rooms: IRoom[], clinic?:
 export interface IScreenSessions {
 
     /** Who may, and in which roles: the coordinator accounts and the roles they hold. */
-    accounts: Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'audit' | 'coordinatorAccount' | 'coordinatorAccounts'
-        | 'coordinatorRoles' | 'layout' | 'noteCoordinatorSignIn' | 'removeCoordinatorAccount' | 'roleHeldBy' | 'rolesOf' | 'saveLayout'
-        | 'setCoordinatorAdministrator'>;
+    accounts: Pick<IStore, 'addAudit' | 'addCoordinatorAccount' | 'addCoordinatorRole' | 'audit' | 'coordinatorAccount'
+        | 'coordinatorAccounts' | 'coordinatorRole' | 'coordinatorRoles' | 'grantRole' | 'noteCoordinatorSignIn'
+        | 'removeCoordinatorAccount' | 'removeCoordinatorRole' | 'revokeRole' | 'roleHeldBy' | 'roleHolders' | 'rolesOf'
+        | 'setCoordinatorAdministrator' | 'updateCoordinatorRole'
+        | 'layout' | 'saveLayout'>;
     sessionKey: Buffer | string;
     sessionTtlMs: number;
 }

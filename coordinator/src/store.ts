@@ -321,6 +321,23 @@ export interface IStore {
     /** Reads the roles an account holds, by name. */
     rolesOf: (staffId: string) => ICoordinatorRole[];
 
+    /** Reads the staff ids of the accounts that hold a role, sorted. */
+    roleHolders: (roleId: string) => string[];
+
+    /**
+     * Deletes a role and takes it from every account that holds it, at once.
+     *
+     * @returns {boolean} Whether there was such a role.
+     */
+    removeCoordinatorRole: (roleId: string) => boolean;
+
+    /**
+     * Changes a role's name, Viewing and Acting, keeping its id and its holders.
+     *
+     * @returns {boolean} Whether there was such a role.
+     */
+    updateCoordinatorRole: (role: ICoordinatorRole) => boolean;
+
     /**
      * Stops a staff member from signing in to the coordinator screen, at once: their session token is refused from
      * their next request.
@@ -1137,6 +1154,40 @@ export class Store implements IStore {
             + 'WHERE h.staff_id = ? AND r.id = ?').get(staffId, roleId) as unknown as IRoleRow | undefined;
 
         return row && roleOfRow(row);
+    }
+
+    /**
+     * Reads the staff ids of the accounts that hold a role.
+     *
+     * @param {string} roleId - The role's id.
+     * @returns {string[]} Sorted.
+     */
+    roleHolders(roleId: string): string[] {
+        return (this._db.prepare('SELECT staff_id FROM coordinator_role_holders WHERE role_id = ? ORDER BY staff_id')
+            .all(roleId) as { staff_id: string; }[]).map(r => r.staff_id);
+    }
+
+    /**
+     * Deletes a role and takes it from every account that holds it.
+     *
+     * @param {string} roleId - The role's id.
+     * @returns {boolean} Whether there was such a role.
+     */
+    removeCoordinatorRole(roleId: string): boolean {
+        this._db.prepare('DELETE FROM coordinator_role_holders WHERE role_id = ?').run(roleId);
+
+        return Number(this._db.prepare('DELETE FROM coordinator_roles WHERE id = ?').run(roleId).changes) > 0;
+    }
+
+    /**
+     * Changes a role's name, Viewing and Acting.
+     *
+     * @param {ICoordinatorRole} role - The role, by its id.
+     * @returns {boolean} Whether there was such a role.
+     */
+    updateCoordinatorRole(role: ICoordinatorRole): boolean {
+        return Number(this._db.prepare('UPDATE coordinator_roles SET name = ?, viewing = ?, acting = ? WHERE id = ?')
+            .run(role.name, JSON.stringify(role.viewing), JSON.stringify(role.acting), role.id).changes) > 0;
     }
 
     /**

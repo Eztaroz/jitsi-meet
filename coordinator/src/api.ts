@@ -388,7 +388,11 @@ export function createApi({ build, holdsLock, pipelineSecret, screen, secret, se
     }
 
     const handleScreen = createScreenRoutes({ act, screen, service, sessions, sso });
-    const handleAdmin = createAdminRoutes({ service, sso: sso && { accounts: sso.accounts, sessionKey: sso.sessionKey } });
+    const handleAdmin = createAdminRoutes({
+        layout: () => service.layout,
+        service,
+        sso: sso && { accounts: sso.accounts, sessionKey: sso.sessionKey }
+    });
     const handleSurvey = createSurveyRoutes({ auth: survey, service });
     const handleStaff = createStaffRoutes({ auth: staff, service });
 

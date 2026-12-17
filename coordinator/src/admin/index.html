@@ -95,8 +95,76 @@
             <p id="accounts-none" class="empty" hidden>ไม่พบบัญชี</p>
         </section>
         <section id="panel-roles" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-roles" hidden>
-            <h2>บทบาท</h2>
-            <p class="coming">ส่วนนี้กำลังจะมา</p>
+            <div id="roles-list">
+                <div class="section-head">
+                    <h2>บทบาท</h2>
+                    <button id="role-new" type="button">บทบาทใหม่</button>
+                </div>
+                <p id="roles-error" class="form-error" role="alert" hidden></p>
+                <div class="table-wrap">
+                    <table id="roles-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">ชื่อบทบาท</th>
+                                <th scope="col">บัญชีที่ถือ</th>
+                                <th scope="col">เห็นได้</th>
+                                <th scope="col">ทำได้</th>
+                            </tr>
+                        </thead>
+                        <tbody id="roles-rows"></tbody>
+                    </table>
+                </div>
+                <p id="roles-none" class="empty" hidden>ยังไม่มีบทบาท</p>
+            </div>
+
+            <form id="role-editor" hidden>
+                <div class="section-head">
+                    <h2 id="role-editor-title">บทบาทใหม่</h2>
+                    <button id="role-back" type="button" class="secondary">กลับไปรายการ</button>
+                </div>
+                <label class="field">ชื่อบทบาท
+                    <input id="role-name" type="text" autocomplete="off" maxlength="100">
+                </label>
+                <fieldset class="holders">
+                    <legend>บัญชีที่ถือบทบาทนี้</legend>
+                    <div id="role-holders" class="checks"></div>
+                </fieldset>
+                <div class="sides">
+                    <fieldset class="side" id="side-viewing">
+                        <legend>เห็น (Viewing)</legend>
+                        <p class="hint">รายการในศูนย์และขั้นที่เลือก จะแสดงบนหน้าจอของบทบาทนี้</p>
+                        <h3>ศูนย์</h3>
+                        <div id="viewing-centers" class="checks"></div>
+                        <h3>ขั้น</h3>
+                        <div id="viewing-stages" class="checks"></div>
+                    </fieldset>
+                    <fieldset class="side" id="side-acting">
+                        <legend>ทำได้ (Acting)</legend>
+                        <p class="hint">อยู่ภายในที่เห็นเสมอ: ติ๊กตรงนี้จะติ๊กฝั่งเห็นให้ด้วย</p>
+                        <h3>ศูนย์</h3>
+                        <div id="acting-centers" class="checks"></div>
+                        <h3>ขั้น</h3>
+                        <div id="acting-stages" class="checks"></div>
+                    </fieldset>
+                </div>
+                <h3>ผลรวม: ศูนย์ × ขั้น</h3>
+                <div class="table-wrap"><table id="role-preview" class="rect"></table></div>
+                <p class="legend-row">
+                    <span class="legend seen"></span> เห็นได้อย่างเดียว
+                    <span class="legend acted"></span> เห็นและทำได้
+                    <span class="legend"></span> ไม่เห็น
+                </p>
+                <p id="role-error" class="form-error" role="alert" hidden></p>
+                <div class="editor-foot">
+                    <button id="role-save" type="submit">บันทึก</button>
+                    <button id="role-delete-open" type="button" class="danger-outline" hidden>ลบบทบาท</button>
+                </div>
+                <div id="role-delete-confirm" class="confirm" hidden>
+                    <p id="role-delete-text"></p>
+                    <button id="role-delete-yes" type="button" class="danger">ลบบทบาท</button>
+                    <button id="role-delete-no" type="button" class="secondary">ไม่ลบ</button>
+                </div>
+            </form>
         </section>
         <section id="panel-layout" class="panel tab-panel" role="tabpanel" aria-labelledby="tab-layout" hidden>
             <div class="section-head">
@@ -177,6 +245,9 @@
                 <dt>เปลี่ยนแปลงล่าสุด</dt><dd id="drawer-last-change"></dd>
             </dl>
             <label class="switch"><input id="drawer-admin" type="checkbox"> <span>ผู้ดูแลระบบ</span></label>
+            <h3>บทบาท</h3>
+            <div id="drawer-roles" class="checks drawer-roles"></div>
+            <p id="drawer-roles-none" class="empty" hidden>ยังไม่มีบทบาทให้เลือก ไปสร้างที่แท็บ "บทบาท"</p>
             <p id="drawer-last-admin" class="note" hidden></p>
             <div id="drawer-self-confirm" class="confirm" hidden>
                 <p>คุณกำลังถอนสิทธิ์ผู้ดูแลระบบของตัวเอง หลังจากนี้จะเข้าหน้านี้ไม่ได้อีก ต้องการทำต่อหรือไม่</p>

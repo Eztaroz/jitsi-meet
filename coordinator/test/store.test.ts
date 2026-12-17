@@ -243,6 +243,32 @@ for (const backend of databases) {
             assert.deepEqual(again.coordinatorRoles(), [ ROLE ]);
         });
 
+        it('edits a role keeping its holders, lists them, and deletes it with its holdings', async () => {
+            const open = await fresh();
+            const store = open();
+            const edited = { ...ROLE, name: 'Nurses', viewing: { centers: [ 'c1', 'c2' ], stages: [ 'waiting', 'intake' ] } };
+
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '12345' });
+            store.addCoordinatorAccount({ addedAt: T0, staffId: '00042' });
+            store.addCoordinatorRole(ROLE);
+            store.grantRole('12345', 'nurses');
+            store.grantRole('00042', 'nurses');
+            assert.deepEqual(store.roleHolders('nurses'), [ '00042', '12345' ]);
+            assert.equal(store.updateCoordinatorRole(edited), true);
+            assert.equal(store.updateCoordinatorRole({ ...edited, id: 'nothing' }), false);
+            store.close();
+
+            const again = open();
+
+            assert.deepEqual(again.coordinatorRole('nurses'), edited);
+            assert.deepEqual(again.roleHolders('nurses'), [ '00042', '12345' ]);
+            assert.equal(again.removeCoordinatorRole('nurses'), true);
+            assert.equal(again.removeCoordinatorRole('nurses'), false);
+            assert.deepEqual(again.roleHolders('nurses'), []);
+            assert.deepEqual(again.rolesOf('12345'), []);
+            assert.equal(again.roleHeldBy('12345', 'nurses'), undefined);
+        });
+
         it('drops the holdings of an account that is removed', async () => {
             const store = (await fresh())();
 
